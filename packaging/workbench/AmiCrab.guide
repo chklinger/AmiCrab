@@ -1,0 +1,364 @@
+@database AmiCrab.guide
+@author "Christian Klinger"
+@$VER: AmiCrab.guide @VERSION@ (@DATE@)
+@index MAIN
+
+@node MAIN "AmiCrab"
+AmiCrab - an OpenClaw Companion for AmigaOS
+User guide
+Developed by Christian Klinger and Dobby, his OpenClaw Assistant.
+
+A native chat window and background node for an OpenClaw Gateway on
+classic Amigas. New here? Start with the requirements and follow the
+chapters in order.
+
+@{" 1  Requirements                 " LINK Requirements}
+@{" 2  Installation and update      " LINK Installation}
+@{" 3  Connecting to the Gateway    " LINK Connection}
+@{" 4  The chat window              " LINK Chat}
+@{" 5  The background node          " LINK Node}
+@{" 6  Language (English / German)  " LINK Language}
+@{" 7  Troubleshooting              " LINK Troubleshooting}
+@{" 8  Author, credits and licenses " LINK Credits}
+
+Menus: Project > Settings ... (Right-Amiga+E), Project > About
+AmiCrab ..., Project > Quit (Right-Amiga+Q); Edit > Copy
+(Right-Amiga+C), Edit > Paste (Right-Amiga+V).
+@endnode
+
+@node Requirements "Requirements"
+@{b}Requirements@{ub}
+
+- A 68020 CPU or better and at least 4 MiB of Fast RAM.
+- AmigaOS 3.x with ReAction.
+- A working TCP/IP stack with bsdsocket.library (Roadshow 1.15 was
+  tested). The network must already work before you install.
+- A reachable OpenClaw Gateway. The assistant does not run on the Amiga;
+  have the address and port of your own Gateway ready.
+- Only for encrypted wss:// connections: the AmiSSL 5 runtime (the
+  program is built against AmiSSL 5.27) and the confirmed SHA-256
+  fingerprint of the Gateway certificate.
+- To read this guide from the program: SYS:Utilities/MultiView.
+
+The Gateway token is secret. Do not show it in screenshots, logs or bug
+reports.
+
+@{"Contents" LINK MAIN}    @{"Next" LINK Installation}
+@endnode
+
+@node Installation "Installation and update"
+@{b}Installation@{ub}
+
+Unpack the Workbench archive completely, open the resulting drawer and
+double-click Install. It uses the Commodore Installer from your system
+(SYS:System/Installer).
+
+The Installer asks for the user level (Novice, Average, Expert) and for
+where to install. AmiCrab gets its own drawer AmiCrab in the drawer you
+pick; proposed is SYS:Tools, that is SYS:Tools/AmiCrab. Any volume works,
+also with spaces in names (Novice level uses the proposal). If you pick
+the drawer of an existing installation, it is updated in place. The Installer can show what it
+would do without writing anything (pretend mode), and it says whether the
+drawer will be created or updated before anything is copied. At Average or Expert level it asks for the node's trust mode
+(SAFE or TRUSTED, see @{"The background node" LINK Node}).
+
+No Commodore Installer? Open a Shell, CD into the unpacked drawer and
+enter one of:
+
+    Execute Install-AmiCrab
+    Execute Install-AmiCrab "Work:My Tools/AmiCrab"
+
+Without a drawer it installs into SYS:Tools/AmiCrab. Afterwards start
+AmiCrab from the installed drawer, not from the archive.
+
+@{b}Installed files@{ub} (in the drawer you chose)
+
+  AmiCrab, AmiCrab.info     the chat program and its icon
+  OpenClawNode              the background node
+  OpenClawStart             launcher used by the scripts
+  Start-OpenClawNode        start the node
+  Stop-OpenClawNode         stop the node
+  Uninstall-AmiCrab         remove AmiCrab from this drawer
+
+The installer writes Start-OpenClawNode, Stop-OpenClawNode and
+Uninstall-AmiCrab for exactly this drawer.
+  README.txt                short notes and version history
+  AmiCrab.guide             this guide (English)
+  Credits.txt               author, credits and licenses
+  LICENSE                   the MIT license of AmiCrab
+  THIRD-PARTY-NOTICES.txt   notices of the third-party parts
+  Help/deutsch/AmiCrab.guide          German guide
+  Catalogs/deutsch/OpenClaw.catalog   German user interface
+
+@{b}Update@{ub}
+
+Quit the chat, run the Installer of the new package and choose the drawer
+of your installation (up to 0.9.21: SYS:Tools/OpenClaw). An update never
+replaces your device identity, credentials, tokens or OpenClawNode.prefs,
+and keeps an existing trust mode and your settings. Do not delete them
+as a precaution. The installer never changes your Locale preferences or
+anything in LOCALE:.
+
+@{b}AmiCrab program (0.9.22)@{ub}
+
+Since 0.9.22 the chat program itself is called AmiCrab and has its own
+icon AmiCrab.info (the same picture as before). An update of 0.9.21 or
+older replaces the old OpenClaw chat program, its icon and its launch
+scripts in that drawer. Own icons, dock or WBStartup entries that started
+the old program must point to AmiCrab instead; the node, its scripts,
+ENVARC:OpenClaw/Companion.prefs, the identity and the credentials keep
+their names, and an autostart line Execute "<drawer>/Start-OpenClawNode"
+keeps working. Up to 0.9.22 this guide was called OpenClaw.guide; an
+update replaces it with AmiCrab.guide.
+
+@{"Contents" LINK MAIN}    @{"Next" LINK Connection}
+@endnode
+
+@node Connection "Connecting to the Gateway"
+@{b}Connection page@{ub}
+
+Open Project > Settings ... and the page Connection. It edits the active
+Gateway profile (up to five profiles are kept on the page Gateways):
+
+  Address               host name or IP of your Gateway
+  Port                  Gateway port
+  Secure connection with AmiSSL (wss://)
+                        enables TLS
+  Certificate SHA-256   fingerprint, required for wss:// (64 hex
+                        digits, colons allowed)
+  Gateway token         token for the first pairing
+  Test connection       reachability test
+  Re-pair ...           forget the pairing of this profile
+
+Confirm with the buttons at the bottom: Use (valid until reboot), Save
+(permanent) or Cancel.
+
+@{b}Pairing@{ub}
+
+1. Enter the Gateway token in Gateway token. Do not enter a setup code
+   or the device token of another Amiga.
+2. Press Use or Save. The same token pairs the chat and the background
+   node; a node that is not yet paired is started automatically.
+3. Send the first message. The window shows "Waiting for pairing
+   approval ..." until you approve this Amiga on the Gateway. The node
+   may ask for its own approval. Allow only what you really want to use
+   on this machine.
+
+The status line on the page shows e.g. "Pairing: paired (device token)"
+or "Pairing: pending (start token saved)".
+
+@{b}Test connection@{ub} always ends with a message. Success reads
+"Gateway reachable (challenge received)"; after 150 seconds without an
+answer it reports "Test: no answer (time limit 150 s)".
+
+@{b}Re-pair ...@{ub} needs a second click ("Re-pair removes the pairing;
+click again"). Then enter a token, press Use and send a message.
+
+@{b}wss://@{ub} Enable the AmiSSL checkbox and enter the certificate
+fingerprint you obtained from the Gateway machine over a trusted path.
+A wrong fingerprint or missing AmiSSL fails closed: the program never
+falls back to an unencrypted connection.
+
+On first start without an identity the window asks you to type and move
+the mouse until 256 bits are collected ("New identity: please type and
+move the mouse"). Never copy identity or credential files from another
+Amiga.
+
+@{"Contents" LINK MAIN}    @{"Next" LINK Chat}
+@endnode
+
+@node Chat "The chat window"
+@{b}Sidebar@{ub} (left)
+
+The main session is always the first row. Below come pinned chats,
+categories, other chats, groups and child chats, folded under their
+parents.
+
+  Search     field above the tree; filters the list
+  Archive    shows archived chats (read only); the button then reads
+             Active and switches back
+  +          creates a new, independent chat
+  -          archives the selected chat after a confirmation; nothing
+             is deleted
+  Right click  New child chat (normal list) or Restore (archive)
+
+Bold names mark chats with an unseen reply; a small hourglass marks a
+chat that is working right now. "Load more ..." at the end loads the
+next 64 sessions.
+
+To rename a chat, edit the title field above the transcript and press
+Rename.
+
+@{b}Transcript@{ub} (right, top)
+
+"You:" marks your messages, "Assistant:" the replies. While a reply is
+running, live commentary appears as "Assistant (live):" and the status
+line reads "Receiving reply ...". Scroll to the top to load older
+messages. Drag with the mouse to select text, then Edit > Copy.
+
+@{b}Composer@{ub} (right, bottom)
+
+Return inserts a new line; only Send submits.
+
+  Node LED   left of Send; see @{"The background node" LINK Node}
+  Send       sends the message (at most 32 KiB)
+  Cancel     cancels the running reply
+  Clear      empties the composer
+
+The status line at the bottom reports what is happening, e.g. "Ready",
+"Sending message ..." or "Please wait: a job is still running".
+
+@{"Contents" LINK MAIN}    @{"Next" LINK Node}
+@endnode
+
+@node Node "The background node"
+@{b}OpenClawNode@{ub}
+
+The node lets the Gateway run allowed actions on this Amiga. It is not
+needed for chatting.
+
+The LED left of Send shows the node: green means connected and signed
+in (click stops it), red means not connected (click starts or restarts
+it), blinking yellow means starting, signing in or stopping. The LED
+does not show the chat connection.
+
+@{b}Trust mode@{ub} (Project > Settings ... > Amiga)
+
+  SAFE      default. Only a few harmless programs run without
+            approval; everything else needs an approval on the Gateway.
+  TRUSTED   checkbox "Trust mode TRUSTED (every command without
+            approval)". Every command runs without approval. Choose it
+            only if the agent may do anything on this Amiga.
+
+The change applies after the node restarts (Start-OpenClawNode).
+
+@{b}Shell commands@{ub} (in the AmiCrab drawer; elsewhere use the full
+path in quotes, for example Execute "Work:My Tools/AmiCrab/Start-OpenClawNode")
+
+  Execute Start-OpenClawNode   start the node (detached)
+  Execute Stop-OpenClawNode    stop the node
+  OpenClawStart STATUS         return code 0 if the node runs
+
+Autostart: add Execute "<drawer>/Start-OpenClawNode" to S:User-Startup.
+
+Run only one node at a time; the Gateway keeps one node registration
+per device.
+
+@{b}Log@{ub}: T:OpenClawNode.log (in RAM, cleared at reboot, at most 32
+KiB). Message content is never logged. The log is diagnostic and is not
+translated; it does not follow the language setting.
+
+@{"Contents" LINK MAIN}    @{"Next" LINK Language}
+@endnode
+
+@node Language "Language (English / German)"
+@{b}English is built in@{ub}
+
+The user interface is English by default. The English texts are part of
+the program and need no extra files.
+
+@{b}German@{ub}
+
+The package installs a standard Amiga catalog:
+
+  Catalogs/deutsch/OpenClaw.catalog   (in the AmiCrab drawer)
+
+locale.library uses it automatically when German (deutsch) is a
+preferred language in your Locale preferences. To switch:
+
+1. Open Prefs/Locale.
+2. Put deutsch at the top of the preferred languages.
+3. Save, then quit and restart AmiCrab.
+
+To return to English, remove deutsch from the preferred languages (or
+move English above it) and restart AmiCrab.
+
+@{b}Fallback@{ub}
+
+English is used automatically when locale.library is missing, when no
+catalog for the preferred language is installed, or when the catalog
+has the wrong version. A text missing in the catalog is shown in
+English.
+
+The guide button on the About page opens the guide in the catalog's
+language (Help/deutsch/AmiCrab.guide) if it is installed, otherwise
+this English guide.
+
+The installer never changes your Locale preferences or LOCALE:. The node
+log is not translated.
+
+@{"Contents" LINK MAIN}    @{"Next" LINK Troubleshooting}
+@endnode
+
+@node Troubleshooting "Troubleshooting"
+@{b}No chats or no connection@{ub}
+
+Check the selected Gateway profile, address and port on the page
+Connection and press Test connection. With wss:// check AmiSSL and the
+fingerprint. After booting the chat retries by itself ("No connection;
+retrying in ... s").
+
+@{b}No pairing request on the Gateway@{ub}
+
+Check that the attempt reaches the Gateway at all. A wrong token is
+refused before pairing. A green node LED does not rule out a problem in
+the chat profile.
+
+@{b}"Gateway credentials are invalid"@{ub}
+
+Press Re-pair ... twice, enter a fresh Gateway token, press Use, send a
+message and approve on the Gateway.
+
+@{b}UI is English although German is preferred@{ub}
+
+Check that Catalogs/deutsch/OpenClaw.catalog exists in
+the AmiCrab drawer, that the catalog comes from the same package (a
+catalog with another version is ignored) and that deutsch is set in
+Prefs/Locale. Restart AmiCrab after changes.
+
+@{b}Open guide ... does nothing@{ub}
+
+The status line says why: "Not installed: ..." means the file is
+missing (reinstall); "MultiView could not be started" means
+SYS:Utilities/MultiView is missing.
+
+@{b}Node problems@{ub}
+
+Read T:OpenClawNode.log. Run only one node at a time.
+
+For a bug report, note Amiga model, CPU, OS version, TCP/IP stack,
+program version and the exact message. Never include tokens.
+
+@{"Contents" LINK MAIN}    @{"Next" LINK Credits}
+@endnode
+
+@node Credits "Author, credits and licenses"
+@{b}AmiCrab - an OpenClaw Companion for AmigaOS@{ub}
+Developed by Christian Klinger and Dobby, his OpenClaw Assistant.
+
+AmiCrab is an independent companion for OpenClaw, not an official
+OpenClaw project release. A native client in C with ReAction for the OpenClaw
+Gateway.
+
+License: MIT (free software).
+
+Third-party parts:
+
+- Monocypher 4.0.3, used for the device identity: BSD-2-Clause.
+- The vbcc compiler runtime linked into the programs; see its notice.
+
+The program icon is part of the project and contains no third-party
+graphics.
+
+@{b}About page@{ub} (Project > Settings ... > About, or Project > About
+AmiCrab ...) shows the program icon, the name, version and date, the
+author, this notice and the license, and two buttons:
+
+  Open guide ...           opens this guide in SYS:Utilities/MultiView
+  Credits & licenses ...   opens PROGDIR:Credits.txt in MultiView
+
+Credits.txt in the program drawer contains the full license texts; the
+same texts are installed as LICENSE (MIT) and THIRD-PARTY-NOTICES.txt.
+
+@{"Contents" LINK MAIN}
+@endnode

@@ -1,0 +1,1076 @@
+; OpenClaw.cd - catalog description for the OpenClaw Companion.
+; Built-in strings (English). The single source for the message IDs:
+; scripts/catalog.py generates include/openclaw/oc_text_ids.h and
+; src/oc_text_builtin.c from this file, and the binary catalogs from
+; catalogs/<language>.ct. IDs never change meaning; new strings get new
+; IDs at the end. A template may contain %s (filled in order), %% is a
+; literal percent sign; no other conversions are allowed.
+;
+MSG_MENU_PROJECT (1//)
+Project
+;
+MSG_MENU_SETTINGS (2//)
+Settings ...
+;
+MSG_MENU_ABOUT (3//)
+About AmiCrab ...
+;
+MSG_MENU_QUIT (4//)
+Quit
+;
+MSG_MENU_EDIT (5//)
+Edit
+;
+MSG_MENU_COPY (6//)
+Copy
+;
+MSG_MENU_PASTE (7//)
+Paste
+;
+MSG_LABEL_SEARCH (8//)
+Search
+;
+MSG_VIEW_ARCHIVE (9//)
+Archive
+;
+MSG_VIEW_ACTIVE (10//)
+Active
+;
+MSG_BUTTON_RENAME (11//)
+_Rename
+;
+MSG_LABEL_MESSAGE (12//)
+Message
+;
+MSG_BUTTON_SEND (13//)
+_Send
+;
+MSG_BUTTON_STOP (14//)
+_Cancel
+;
+MSG_BUTTON_CLEAR (15//)
+C_lear
+;
+MSG_POPUP_NEW_CHILD (16//)
+New child chat
+;
+MSG_POPUP_RESTORE (17//)
+Restore
+;
+MSG_SCREEN_TITLE (18//)
+AmiCrab - an OpenClaw Companion for AmigaOS
+;
+MSG_INTRO_SUBTITLE (19//)
+Native ReAction chat
+;
+MSG_SPEAKER_USER (20//)
+You
+;
+MSG_SPEAKER_ASSISTANT (21//)
+Assistant
+;
+MSG_SPEAKER_ASSISTANT_LIVE (22//)
+Assistant (live)
+;
+MSG_SPEAKER_USER_QUEUED (23//)
+You (waiting)
+;
+MSG_SPEAKER_USER_HELD (24//)
+You (not sent, on hold)
+;
+MSG_HISTORY_NO_MEMORY (25//)
+[Not enough memory: older messages are not loaded]
+;
+MSG_HISTORY_BEGIN (26//)
+[Beginning of the conversation]
+;
+MSG_HISTORY_LOADING (27//)
+[Loading older messages ...]
+;
+MSG_HISTORY_FAILED (28//)
+[Older messages not loaded; scroll up again to retry]
+;
+MSG_HISTORY_MORE (29//)
+[Older messages: scroll up]
+;
+MSG_HISTORY_SKIPPED (30//)
+[A message is too large to display and was skipped]
+;
+MSG_NO_MESSAGES (31//)
+No messages in this session yet.
+;
+MSG_NEW_CHAT (32//)
+New chat.
+;
+MSG_LOADING_HISTORY (33//)
+Loading conversation ...
+;
+MSG_EMPTY_REPLY (34//)
+(Empty reply)
+;
+MSG_CANCELLED_DOT (35//)
+Cancelled.
+;
+MSG_CANCELLED (36//)
+Cancelled
+;
+MSG_REPLY_UNDISPLAYABLE_DOT (37//)
+The reply could not be displayed.
+;
+MSG_REPLY_UNDISPLAYABLE (38//)
+The reply could not be displayed
+;
+MSG_NO_MEMORY_HISTORY_DOT (39//)
+Not enough memory for the conversation.
+;
+MSG_WORKER_FAILED_DOT (40//)
+The background job could not be started.
+;
+MSG_RELEASED_UNCLEAR (41//)
+Unclear message released; it will not be sent again.
+;
+MSG_IDENTITY_SAVE_FAILED (42//)
+The identity could not be saved; please check the drive.
+;
+MSG_IDENTITY_CREATED (43//)
+New device identity created. The first message needs pairing approval on the Gateway; afterwards restart the node with Start-OpenClawNode.
+;
+MSG_IDENTITY_LOADED (44//)
+Existing identity loaded.
+;
+MSG_NO_GATEWAY_TEXT (45//)
+No OpenClaw Gateway is configured yet. Please enter its address (and, if needed, port, TLS and token) under Project > Settings > Connection and confirm with Use or Save; AmiCrab connects only then.
+;
+MSG_READY (46//)
+Ready
+;
+MSG_ERROR (47//)
+Error
+;
+MSG_ERROR_UNKNOWN (48//)
+Unknown error
+;
+MSG_NO_GATEWAY_STATUS (49//)
+No Gateway: enter its address under Project/Settings > Connection
+;
+MSG_PAIR_NO_GATEWAY (50//)
+Pairing: no Gateway configured
+;
+MSG_PAIR_PAIRED (51//)
+Pairing: paired (device token)
+;
+MSG_PAIR_PENDING (52//)
+Pairing: pending (start token saved)
+;
+MSG_PAIR_NONE (53//)
+Pairing: not paired
+;
+MSG_PAIR_OTHER (54//)
+Pairing: file belongs to another Gateway
+;
+MSG_PAIR_UNREADABLE (55//)
+Pairing: file unreadable
+;
+MSG_PAIR_UNKNOWN (56//)
+Pairing: unknown
+;
+MSG_PREFS_OPEN_FAILED (57//)
+Settings could not be opened
+;
+MSG_NO_MEMORY_DISPLAY (58//)
+Not enough memory for the display
+;
+MSG_NO_MEMORY_NEW (59//)
+Not enough memory for new messages
+;
+MSG_NO_MEMORY_ARCHIVE (60//)
+Not enough memory for the archive
+;
+MSG_TEST_GIVING_UP (61//)
+Test: no answer, giving up ...
+;
+MSG_ARCHIVE_UNAVAILABLE (62//)
+Archive not available
+;
+MSG_LOADING_ARCHIVE (63//)
+Loading archive ...
+;
+MSG_ARCHIVE_NO_MATCH (64//)
+No matches in the archive
+;
+MSG_ARCHIVE_EMPTY (65//)
+No archived chats
+;
+MSG_MORE_COUNT (66//)
+Load more ... (%s of %s)
+;
+MSG_MORE (67//)
+Load more ...
+;
+MSG_SENDING (68//)
+Sending message ...
+;
+MSG_ABORT_REQUESTED (69//)
+Cancel requested - waiting for confirmation
+;
+MSG_DELIVERED_WAITING (70//)
+Message delivered - waiting for the reply
+;
+MSG_HELD (71//)
+Not sent (Gateway unreachable); Send retries, Cancel returns it to the input
+;
+MSG_NO_ACK (72//)
+No receipt - delivery unclear, not sent again (Cancel releases)
+;
+MSG_LINK_LOST (73//)
+Connection lost - reply unclear, not sent again (Cancel releases)
+;
+MSG_NO_REPLY (74//)
+No reply for 10 min - end unclear, not sent again (Cancel releases)
+;
+MSG_ABORT_UNCONFIRMED (75//)
+Cancel unconfirmed - delivery unclear (Cancel releases)
+;
+MSG_QUEUED_ONE (76//)
+1 message waiting
+;
+MSG_QUEUED_MANY (77//)
+%s messages waiting
+;
+MSG_RESTORE_FALLBACK (78//)
+Last chat not available - main chat opened
+;
+MSG_RESTORE_LOADING_MAIN (79//)
+Last chat not available - loading main chat ...
+;
+MSG_OTHER_CHAT_REPLY (80//)
+Reply arrived in another chat
+;
+MSG_OTHER_CHAT_ENDED (81//)
+Reply in another chat ended (error or cancel)
+;
+MSG_SEND_FAILED (82//)
+The message could not be sent
+;
+MSG_GATEWAY_REJECTED (83//)
+The Gateway rejected the message
+;
+MSG_QUEUE_RELEASE_HINT (84//)
+(delivery unclear; Cancel releases the queue)
+;
+MSG_ABORT_NOT_SENT (85//)
+Cancel not sent: %s
+;
+MSG_RECEIVING (86//)
+Receiving reply ...
+;
+MSG_READY_RETRYING (87//)
+Ready; Gateway connection lost, retrying ...
+;
+MSG_READY_LINK (88//)
+Ready; Gateway connection: %s
+;
+MSG_READY_LINK_ENDED (89//)
+Ready; Gateway connection ended: %s
+;
+MSG_WAIT_PAIRING (90//)
+Waiting for pairing approval ...
+;
+MSG_TEST_RESULT (91//)
+Test: %s
+;
+MSG_TEST_TIMEOUT (92//)
+Test: no answer (time limit 150 s)
+;
+MSG_TEST_CANCELLED (93//)
+Test cancelled
+;
+MSG_CHAT_ARCHIVED (94//)
+Chat archived
+;
+MSG_CHAT_RESTORED (95//)
+Chat restored
+;
+MSG_LIST_MISSING (96//)
+%s; list missing: %s
+;
+MSG_ARCHIVE_CANCELLED_OPEN (97//)
+Archiving cancelled; result open, reloading the list
+;
+MSG_RESTORE_CANCELLED_OPEN (98//)
+Restoring cancelled; result open, reloading the list
+;
+MSG_ARCHIVE_FAILED (99//)
+Archiving failed: %s
+;
+MSG_RESTORE_FAILED (100//)
+Restoring failed: %s
+;
+MSG_CONNECTING (101//)
+Connecting to OpenClaw ...
+;
+MSG_CREDENTIALS_LOADED (102//)
+Credentials loaded
+;
+MSG_CONNECTED (103//)
+Connected
+;
+MSG_WAIT_RECEIPT (104//)
+Waiting for receipt ...
+;
+MSG_LOADING_OLDER (105//)
+Loading older messages ...
+;
+MSG_LOADING_GATEWAY (106//)
+Loading from the Gateway ...
+;
+MSG_UNREACHABLE_RETRY (107//)
+Gateway unreachable; retrying ...
+;
+MSG_OLDER_FAILED (108//)
+Older messages: %s
+;
+MSG_CANCELLED_LOWER (109//)
+cancelled
+;
+MSG_READY_LIST_MISSING (110//)
+Ready; session list missing: %s
+;
+MSG_ARCHIVE_READONLY (111//)
+Archive: read only; restore with a right click
+;
+MSG_NO_SESSIONS (112//)
+No sessions found
+;
+MSG_RENAMED (113//)
+Chat renamed
+;
+MSG_RENAMED_LIST_MISSING (114//)
+Chat renamed; session list missing: %s
+;
+MSG_ARCHIVE_NOT_LOADED (115//)
+Archive not loaded: %s
+;
+MSG_RENAME_CANCELLED (116//)
+Renaming cancelled
+;
+MSG_RENAME_FAILED (117//)
+Rename: %s
+;
+MSG_READY_HISTORY_STALE (118//)
+Ready; the conversation could not be refreshed
+;
+MSG_RETRY_IN (119//)
+No connection; retrying in %s s
+;
+MSG_STARTING (120//)
+Starting ...
+;
+MSG_TESTING (121//)
+Testing Gateway ...
+;
+MSG_BUSY_WAIT (122//)
+Please wait: a job is still running
+;
+MSG_PROFILE_SWITCH_LATER (123//)
+Switch profiles after pending chat messages have finished
+;
+MSG_PREFS_WRITE_FAILED (124//)
+Settings could not be written
+;
+MSG_PREFS_SAVED_TOKEN_FAILED (125//)
+Settings saved; the token could not be written
+;
+MSG_PREFS_SAVED_NODE_FAILED (126//)
+Settings saved; node settings not written
+;
+MSG_PREFS_SAVED (127//)
+Saved (ENV: and ENVARC:)
+;
+MSG_PREFS_USED (128//)
+Used (ENV: only, until restart)
+;
+MSG_TOKEN_BOTH (129//)
+token stored for chat and node
+;
+MSG_TOKEN_STORED (130//)
+token stored
+;
+MSG_NODE_STARTED_APPROVE (131//)
+node started: approve pairing on the Gateway
+;
+MSG_NODE_LINK_MODE_RESTART (132//)
+node connection/mode applies after restart
+;
+MSG_NODE_RENAMED_RELOGIN (133//)
+node signs in again with the new name
+;
+MSG_NODE_NAME_RESTART (134//)
+node name applies after restart
+;
+MSG_NODE_LINK_RESTART (135//)
+node connection applies after restart
+;
+MSG_PAIRING_CLEARED (136//)
+Pairing removed; enter a token and press Use, then Send pairs again
+;
+MSG_TEST_START_FAILED (137//)
+The test could not be started
+;
+MSG_DRAFT_KEPT_CHECK (138//)
+Checking the last chat - draft is kept
+;
+MSG_DRAFT_KEPT_SWITCH (139//)
+Switching chats - draft is kept
+;
+MSG_MESSAGE_TOO_LONG (140//)
+The message is too long
+;
+MSG_QUEUE_FULL_CHAT (141//)
+This chat's queue is full (at most 4 messages)
+;
+MSG_QUEUE_FULL_ALL (142//)
+Queue full (at most 8 messages in all chats)
+;
+MSG_QUEUE_FAILED (143//)
+The message could not be queued
+;
+MSG_CANCELLING (144//)
+Cancelling ...
+;
+MSG_CANCELLING_REPLY (145//)
+Cancelling the reply ...
+;
+MSG_UNSENT_RETURNED (146//)
+Unsent message returned to the input
+;
+MSG_UNSENT_KEPT_ERROR (147//)
+Unsent message could not be returned to the input; it stays on hold
+;
+MSG_SWITCH_AFTER_REQUEST (148//)
+Switching chats after the current request ...
+;
+MSG_LOADING_MORE (149//)
+Loading more sessions ...
+;
+MSG_LOADING_SESSIONS (150//)
+Loading sessions ...
+;
+MSG_ARCHIVE_AFTER_REQUEST (151//)
+The archive loads after the current request
+;
+MSG_LIST_AFTER_REQUEST (152//)
+The list loads after the current request
+;
+MSG_WAIT_REQUEST (153//)
+Please wait until the current request has finished
+;
+MSG_ARCHIVING (154//)
+Archiving ...
+;
+MSG_RESTORING (155//)
+Restoring ...
+;
+MSG_NO_CHAT_SELECTED (156//)
+No chat selected
+;
+MSG_ARCHIVE_CONFIRM (157//)
+Archive chat "%s"?\n\nOnly this chat is archived; nothing is deleted.\nIt can be restored from the archive with a right click.
+;
+MSG_ARCHIVE_BUTTONS (158//)
+Archive|Cancel
+;
+MSG_ARCHIVE_CANCELLED (159//)
+Archiving cancelled
+;
+MSG_ARCHIVE_START_FAILED (160//)
+Archiving could not start
+;
+MSG_RESTORE_START_FAILED (161//)
+Restoring could not start
+;
+MSG_CONTEXT_NONE (162//)
+Right click: no chat clearly under the pointer
+;
+MSG_TITLE_EMPTY (163//)
+The chat name must not be empty
+;
+MSG_TITLE_TOO_LONG (164//)
+The chat name is too long
+;
+MSG_ENTROPY_PROGRESS (165//)
+New identity: please type and move the mouse (%s/256)
+;
+MSG_IDENTITY_NOT_SAVED (166//)
+Error: identity not saved
+;
+MSG_COPIED (167//)
+Selected text copied
+;
+MSG_COPY_FAILED (168//)
+Copy failed
+;
+MSG_NOTHING_SELECTED (169//)
+Nothing selected to copy
+;
+MSG_PASTE_LATER (170//)
+Paste is possible after sign-in
+;
+MSG_PASTED (171//)
+Text pasted into the message
+;
+MSG_PASTE_FAILED (172//)
+Paste failed
+;
+MSG_PREFS_FILE_INVALID (173//)
+Settings file invalid; defaults used
+;
+MSG_NO_TIMER (174//)
+No identity and no timer.device: please check the installation
+;
+MSG_ERR_GATEWAY (175//)
+Gateway error
+;
+MSG_ERR_PAIRED_OTHER (176//)
+Pairing belongs to another Gateway address: Settings, Re-pair
+;
+MSG_ERR_NO_CREDENTIALS (177//)
+Gateway credentials missing
+;
+MSG_ERR_BAD_CREDENTIALS (178//)
+Gateway credentials are invalid
+;
+MSG_ERR_NO_AMISSL (179//)
+AmiSSL 5 is not installed or too old
+;
+MSG_ERR_TLS_PIN (180//)
+The TLS certificate does not match the SHA-256 fingerprint
+;
+MSG_ERR_NO_TLS (181//)
+No TLS answer: port without wss:// or TLS error
+;
+MSG_ERR_TLS_INVALID (182//)
+TLS connection or certificate is invalid
+;
+MSG_ERR_TIMEOUT (183//)
+Gateway does not answer (time limit)
+;
+MSG_ERR_UNREACHABLE (184//)
+Gateway is not reachable
+;
+MSG_ERR_CHALLENGE (185//)
+Invalid Gateway challenge
+;
+MSG_ERR_LOGIN_SEND (186//)
+The sign-in could not be sent
+;
+MSG_ERR_LOGIN_NO_ANSWER (187//)
+No sign-in answer from the Gateway
+;
+MSG_ERR_LOGIN_BAD (188//)
+Sign-in answer is too large or invalid
+;
+MSG_ERR_LOGIN_MISMATCH (189//)
+Sign-in answer does not match the request
+;
+MSG_ERR_TOKEN_SAVE (190//)
+The device token could not be saved
+;
+MSG_ERR_SEND_ABORTED (191//)
+Cancelled while sending; whether the message arrived is unclear
+;
+MSG_ERR_SEND_LINK (192//)
+Connection lost while sending; the message will not be sent again
+;
+MSG_ERR_ABORT_UNCONFIRMED (193//)
+Cancel not confirmed; delivery unclear
+;
+MSG_ERR_NO_ACK (194//)
+No receipt; the message will not be sent again
+;
+MSG_ERR_ACK_LINK (195//)
+Connection lost before the receipt; not sent again
+;
+MSG_ERR_REQUEST_SEND (196//)
+The request could not be sent
+;
+MSG_ERR_LIST_TOO_BIG (197//)
+The session list is too large
+;
+MSG_ERR_TIMEOUT_LONG (198//)
+Gateway does not answer (timeout)
+;
+MSG_ERR_DISCONNECTED (199//)
+Connection lost
+;
+MSG_ERR_REQUEST_REJECTED (200//)
+The Gateway rejected the request
+;
+MSG_ERR_LIST_TOO_MANY (201//)
+The session list has too many elements
+;
+MSG_ERR_HISTORY_MEMORY (202//)
+Not enough memory for the conversation
+;
+MSG_ERR_NOT_GATEWAY (203//)
+The answer is not from an OpenClaw Gateway
+;
+MSG_TEST_REACHABLE (204//)
+Gateway reachable (challenge received)
+;
+MSG_ERR_NEW_CHAT_KEY (205//)
+New chat: no key
+;
+MSG_ERR_REPLY_LINK (206//)
+Connection lost during the reply; the conversation shows it later
+;
+MSG_ERR_SESSION_JOB (207//)
+This job is not possible in the session
+;
+MSG_ERR_CONNECTION_MEMORY (208//)
+Not enough memory for the connection
+;
+MSG_ERR_LIVE_SESSION (209//)
+Live job only in the session
+;
+MSG_ERR_IDENTITY (210//)
+Identity missing or damaged
+;
+MSG_CFG_NO_LIST (211//)
+No valid Gateway list
+;
+MSG_CFG_NO_DEFAULT (212//)
+No valid default Gateway
+;
+MSG_CFG_BAD_NAME (213//)
+Gateway name is invalid
+;
+MSG_CFG_PIN_MISSING (214//)
+TLS fingerprint missing or invalid
+;
+MSG_CFG_PIN_INVALID (215//)
+TLS fingerprint is invalid
+;
+MSG_CFG_NO_HOST (216//)
+Gateway address missing
+;
+MSG_CFG_BAD_HOST (217//)
+Gateway address is invalid
+;
+MSG_CFG_BAD_SESSION (218//)
+Session key is invalid
+;
+MSG_CFG_BAD_COLOR (219//)
+Text colour is invalid
+;
+MSG_CFG_BAD_SCREEN (220//)
+Screen mode is invalid
+;
+MSG_CFG_LINE_TOO_LONG (221//)
+Settings line is too long
+;
+MSG_CFG_KEY_INVALID (222//)
+%s is invalid
+;
+MSG_CFG_BAD_PORT (223//)
+Gateway port is invalid
+;
+MSG_CFG_BAD_TLS (224//)
+Gateway TLS value is invalid
+;
+MSG_CFG_FILE_TOO_BIG (225//)
+Settings file is too large
+;
+MSG_CFG_DEFAULT_PROFILE (226//)
+Default
+;
+MSG_SCR_NOT_SET (227//)
+no screen mode chosen
+;
+MSG_SCR_INVALID (228//)
+the saved screen mode is invalid
+;
+MSG_SCR_UNAVAILABLE (229//)
+the screen mode is not available here
+;
+MSG_SCR_TOO_DEEP (230//)
+too many colours for this mode
+;
+MSG_SCR_BAD_SIZE (231//)
+the size does not fit the screen mode
+;
+MSG_SCR_NO_MEMORY (232//)
+not enough memory for the screen
+;
+MSG_SCR_OPEN_FAILED (233//)
+the screen could not be opened
+;
+MSG_SCR_WINDOW (234//)
+the chat window does not fit on the screen
+;
+MSG_SCR_UNKNOWN (235//)
+unknown error
+;
+MSG_SCR_FALLBACK (236//)
+Own screen: %s. Using Workbench; see Project > Settings > Chat
+;
+MSG_SCR_NO_MODE (237//)
+No mode chosen
+;
+MSG_SCR_BITS (238//)
+bit
+;
+MSG_ARC_NOT_LISTED (239//)
+Chat is not in the list; please reload the list
+;
+MSG_ARC_MAIN (240//)
+The main session cannot be archived
+;
+MSG_ARC_MAIN_RESTORE (241//)
+The main session is not archivable
+;
+MSG_ARC_NO_ID (242//)
+Archiving not possible: the Gateway gives no session ID
+;
+MSG_ARC_NO_ID_RESTORE (243//)
+Restoring not possible: the Gateway gives no session ID
+;
+MSG_ARC_CHILDREN (244//)
+Chat has active child chats; archive those one by one first
+;
+MSG_ARC_ALREADY (245//)
+Chat is already archived; reload the list
+;
+MSG_ARC_PARENT_FIRST (246//)
+Restore the parent chat first
+;
+MSG_ARC_NOT_POSSIBLE (247//)
+Action not possible
+;
+MSG_NODE_PREFIX (248//)
+Node: %s
+;
+MSG_NODE_ONLINE (249//)
+connected and signed in; click stops it
+;
+MSG_NODE_ABSENT (250//)
+not running; click starts it
+;
+MSG_NODE_OFFLINE (251//)
+not connected to the Gateway; click restarts it
+;
+MSG_NODE_UNKNOWN (252//)
+running without a status report (older version?); click restarts it
+;
+MSG_NODE_OTHER_GATEWAY (253//)
+connected to another Gateway; click restarts it
+;
+MSG_NODE_CONNECTING (254//)
+signing in to the Gateway ...
+;
+MSG_NODE_STARTING (255//)
+starting ...
+;
+MSG_NODE_STOPPING (256//)
+stopping ...
+;
+MSG_NODE_RESTARTING (257//)
+restarting ...
+;
+MSG_NODE_START_FAILED (258//)
+no connection after starting; check T:OpenClawNode.log
+;
+MSG_NODE_START_EXITED (259//)
+exited right after starting; check T:OpenClawNode.log
+;
+MSG_NODE_STOP_TIMEOUT (260//)
+does not respond to stop
+;
+MSG_NODE_STOPPED (261//)
+stopped; click starts it
+;
+MSG_NODE_PROGRAM_MISSING (262//)
+program or start script missing in the program drawer
+;
+MSG_NODE_REJECTED (263//)
+sign-in rejected; check the pairing
+;
+MSG_NODE_BUSY (264//)
+an action is still running
+;
+MSG_NODE_LAUNCH_FAILED (265//)
+the start script could not be run
+;
+MSG_NODE_NO_IDENTITY (266//)
+no identity; create the chat identity first
+;
+MSG_NODE_STATUS_UNKNOWN (267//)
+status unknown
+;
+MSG_PREFS_TITLE (268//)
+AmiCrab Settings
+;
+MSG_TAB_CONNECTION (269//)
+Connection
+;
+MSG_TAB_GATEWAYS (270//)
+Gateways
+;
+MSG_TAB_AMIGA (271//)
+Amiga
+;
+MSG_TAB_CHAT (272//)
+Chat
+;
+MSG_TAB_DISPLAY (273//)
+Display
+;
+MSG_TAB_ABOUT (274//)
+About
+;
+MSG_PREFS_ADDRESS (275//)
+Address
+;
+MSG_PREFS_PORT (276//)
+Port
+;
+MSG_PREFS_TLS (277//)
+Secure connection with AmiSSL (wss://)
+;
+MSG_PREFS_FINGERPRINT (278//)
+Certificate SHA-256
+;
+MSG_PREFS_TOKEN (279//)
+Gateway token
+;
+MSG_PREFS_TEST (280//)
+Test connection
+;
+MSG_PREFS_REPAIR (281//)
+Re-pair ...
+;
+MSG_PREFS_NAME (282//)
+Name
+;
+MSG_PREFS_GW_NEW (283//)
+New
+;
+MSG_PREFS_GW_REMOVE (284//)
+Remove
+;
+MSG_PREFS_GW_DEFAULT (285//)
+Make default
+;
+MSG_PREFS_DEVICE_NAME (286//)
+Device name
+;
+MSG_PREFS_DEVICE_HINT (287//)
+Empty: default name. Chat at once, node after restart
+;
+MSG_PREFS_TRUSTED (288//)
+Trust mode TRUSTED (every command without approval)
+;
+MSG_PREFS_NODE_RESTART (289//)
+Applies after the node restarts (Start-OpenClawNode)
+;
+MSG_PREFS_NODE_LOG (290//)
+Log: T:OpenClawNode.log
+;
+MSG_PREFS_SESSION (291//)
+Default session
+;
+MSG_PREFS_HISTORY (292//)
+History per page
+;
+MSG_PREFS_LIVE (293//)
+Live updates of the session
+;
+MSG_PREFS_REMEMBER (294//)
+Remember window position (Workbench)
+;
+MSG_PREFS_OWN_SCREEN (295//)
+Own screen instead of Workbench
+;
+MSG_PREFS_MODE_BUTTON (296//)
+_Mode ...
+;
+MSG_PREFS_SCREEN_MODE (297//)
+Screen mode
+;
+MSG_PREFS_SYSTEM_COLOR (298//)
+System colour
+;
+MSG_PREFS_BOLD (299//)
+Bold
+;
+MSG_PREFS_ITALIC (300//)
+Italic
+;
+MSG_PREFS_PALETTE_HINT (301//)
+Screen palette colours, exactly as they are drawn
+;
+MSG_PREFS_SAVE (302//)
+_Save
+;
+MSG_PREFS_USE (303//)
+_Use
+;
+MSG_PREFS_CANCEL (304//)
+_Cancel
+;
+MSG_PREFS_NOT_HERE (305//)
+not available here
+;
+MSG_PREFS_NO_ASL (306//)
+asl.library missing: no screen mode requester
+;
+MSG_PREFS_ASL_TITLE (307//)
+Screen mode for AmiCrab
+;
+MSG_PREFS_ASL_MEMORY (308//)
+Screen mode requester: not enough memory
+;
+MSG_PREFS_MODE_PICKED (309//)
+Screen mode chosen; applies from the next start
+;
+MSG_PREFS_MODE_TOO_SMALL (310//)
+This mode is too small for the chat window
+;
+MSG_PREFS_SCREEN_NEXT_CHAT (311//)
+The screen applies from the next start of the chat
+;
+MSG_PREFS_NODE_PREFS_MISSING (312//)
+Note: OpenClawNode.prefs not found
+;
+MSG_PREFS_TEST_INVALID_TLS (313//)
+Test: address, port or TLS pin invalid
+;
+MSG_PREFS_TEST_INVALID (314//)
+Test: address or port invalid
+;
+MSG_PREFS_SCREEN_PICK_FIRST (315//)
+Own screen: choose a mode with Mode ... first
+;
+MSG_PREFS_INVALID (316//)
+Invalid: %s
+;
+MSG_PREFS_GW_MAX (317//)
+At most 5 Gateways
+;
+MSG_PREFS_GW_ADDED (318//)
+Gateway added
+;
+MSG_PREFS_GW_LAST (319//)
+The last Gateway stays
+;
+MSG_PREFS_GW_REMOVED (320//)
+Gateway removed
+;
+MSG_PREFS_GW_DEFAULT_SET (321//)
+Default Gateway set
+;
+MSG_PREFS_REPAIR_CONFIRM (322//)
+Re-pair removes the pairing; click again
+;
+MSG_PREFS_COLOR_PICKED (323//)
+Colour chosen
+;
+MSG_PREFS_PICK_MODE (324//)
+Please choose a screen mode with Mode ...
+;
+MSG_PREFS_SCREEN_NEXT (325//)
+The screen applies from the next start
+;
+MSG_ABOUT_TAGLINE (326//)
+Native OpenClaw companion for AmigaOS 3.x
+;
+MSG_ABOUT_VERSION (327//)
+Version %s (%s)
+;
+MSG_ABOUT_AUTHOR (328//)
+Developed by %s and Dobby,\nhis OpenClaw Assistant.
+;
+MSG_ABOUT_INDEPENDENT (329//)
+An independent companion for OpenClaw,
+;
+MSG_ABOUT_NOT_OFFICIAL (330//)
+not an official OpenClaw project release.
+;
+MSG_ABOUT_LICENSE (331//)
+Free software under the MIT License.
+;
+MSG_ABOUT_GUIDE (332//)
+Open _guide ...
+;
+MSG_ABOUT_CREDITS (333//)
+_Credits & licenses ...
+;
+MSG_ABOUT_OPENED (334//)
+Opened: %s
+;
+MSG_ABOUT_MISSING (335//)
+Not installed: %s
+;
+MSG_ABOUT_NO_VIEWER (336//)
+MultiView could not be started
+;
+MSG_PREFS_EXEC_TRUSTED (337//)
+Saved: EXEC=TRUSTED
+;
+MSG_PREFS_EXEC_SAFE (338//)
+Saved: EXEC=SAFE
+;
+MSG_PREFS_EXEC_NONE (339//)
+No OpenClawNode.prefs found (default: SAFE)
+;
+MSG_ERR_TEST_ADDRESS (340//)
+Test address missing
+;
+MSG_ERR_LOGIN_REJECTED (341//)
+Sign-in rejected; check the pairing
+;
+MSG_ERR_HELLO_AUTH (342//)
+hello-ok authentication data invalid
+;
+MSG_ERR_TOO_MANY_RUNS (343//)
+Too many open replies
+;
+MSG_ERR_REPLY_CANCELLED (344//)
+The reply was cancelled
+;
+MSG_CFG_BAD_DEVICE_NAME (345//)
+Device name: at most 32 printable characters, no spaces at either end
+;
+MSG_CFG_BAD_PORT_RANGE (346//)
+Port must be 1-65535
+;
+MSG_CFG_BAD_HISTORY (347//)
+History per page must be 0-200
+;
+MSG_CFG_UNKNOWN_FORMAT (348//)
+Unknown file format
+;
+MSG_ARC_BUSY (349//)
+Chat is still working or has waiting messages; try again later
+;
+MSG_TREE_PINNED (350//)
+Pinned
+;
+MSG_TREE_OTHER (351//)
+Other
+;
+MSG_TREE_GROUPS (352//)
+Groups
+;
+MSG_TREE_CODING (353//)
+Coding
+;
+MSG_TREE_MAIN (354//)
+Main session
+;
+MSG_TREE_NEW (355//)
+New session
+;
+MSG_UNSENT_KEPT_INPUT (356//)
+Input not empty; the unsent message stays on hold (clear the input, then Cancel)
+;

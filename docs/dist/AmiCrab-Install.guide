@@ -1,0 +1,131 @@
+@database AmiCrab-Install.guide
+@author "Christian Klinger"
+@index MAIN
+
+@node MAIN "AmiCrab"
+AmiCrab - an OpenClaw Companion for AmigaOS
+Installationshilfe für klassische Amigas
+Autor: Christian Klinger
+
+Neu hier? Beginne mit den Voraussetzungen und folge den Kapiteln.
+
+@{"1  Voraussetzungen" LINK Voraussetzungen}
+@{"2  Installation von der Workbench oder Shell" LINK Installation}
+@{"3  Gateway einrichten und Amiga koppeln" LINK Verbindung}
+@{"4  Ersten Chat testen und Node verstehen" LINK Test}
+@{"5  Aktualisieren und Fehler eingrenzen" LINK Fehler}
+@{"6  Autor, Quellcode und Lizenzen" LINK Credits}
+
+@endnode
+
+@node Voraussetzungen "Vor der Installation"
+Du brauchst einen 68020 oder neuer, mindestens 4 MiB Fast RAM,
+AmigaOS 3.x mit ReAction und einen TCP/IP-Stack mit bsdsocket.library.
+Roadshow 1.15 wurde getestet. Das Netzwerk muss bereits funktionieren.
+
+Der Assistent läuft nicht auf dem Amiga. Halte Adresse und Port deines
+OpenClaw Gateways bereit. Für wss:// benötigst du zusätzlich AmiSSL
+5.27 und den bestätigten SHA-256-Fingerabdruck des Gateway-Zertifikats.
+Der Gateway-Token ist geheim. Nicht in Screenshots oder Logs zeigen.
+
+@{"Inhalt" LINK MAIN}    @{"Weiter" LINK Installation}
+@endnode
+
+@node Installation "Installation"
+Entpacke AmiCrab-@VERSION@-Workbench.lha vollständig. Öffne
+die entstandene Schublade und doppelklicke auf Install. Folge dem
+Installer und wähle den Ort: AmiCrab bekommt dort seine eigene Schublade
+AmiCrab (vorgeschlagen SYS:Tools, also SYS:Tools/AmiCrab). Jeder
+Datenträger geht, Leerzeichen im Namen sind erlaubt.
+
+Kein Commodore Installer vorhanden? Öffne eine Shell, wechsle mit CD
+in die entpackte Workbench-Schublade und gib eines davon ein:
+
+    Execute Install-AmiCrab
+    Execute Install-AmiCrab "Work:Meine Tools/AmiCrab"
+
+Starte danach AmiCrab aus der installierten Schublade (Doppelklick auf
+das AmiCrab-Icon), nicht aus dem Archiv. Den Node startest du mit
+Execute "<Schublade>/Start-OpenClawNode"; diese Zeile gehört auch in
+S:User-Startup, wenn er automatisch starten soll.
+
+Sprache: Die Oberfläche ist eingebaut englisch. Ist in Prefs/Locale
+Deutsch die bevorzugte Sprache, nutzt AmiCrab automatisch den
+mitinstallierten deutschen Katalog; diese Hilfe nennt die deutschen
+Bezeichnungen, in Klammern die englischen. Der Installer verändert
+keine Locale-Einstellungen. Die vollständige Anleitung öffnet
+Projekt > Über AmiCrab ... > Anleitung öffnen.
+Zum späteren Lesen dieser Hilfe in der Shell: im Ordner der .guide
+folgenden Befehl ausführen:
+
+    MultiView AmiCrab-Install.guide
+
+@{"Inhalt" LINK MAIN}    @{"Weiter" LINK Verbindung}
+@endnode
+
+@node Verbindung "Gateway und Kopplung"
+Öffne Projekt > Einstellungen > Verbindung (Project > Settings >
+Connection). Trage Adresse und Port
+deines eigenen Gateways ein. Für WSS aktiviere die sichere Verbindung
+mit AmiSSL und trage den bestätigten Zertifikatsfingerabdruck ein.
+
+Trage bei Gateway-Token den Gateway-Token ein, keinen Setup-Code und
+keinen Geräte-Token eines anderen Amiga. Wähle Speichern. Sende die
+erste Nachricht und bestätige am Gateway die Anfrage dieses Amiga.
+Der Node kann eine eigene Genehmigungsanfrage auslösen. Erlaube nur
+die Funktionen, die du auf diesem Rechner tatsächlich nutzen willst.
+Kopiere keine Identitäts- oder Zugangsdaten von einem anderen Amiga.
+
+@{"Inhalt" LINK MAIN}    @{"Weiter" LINK Test}
+@endnode
+
+@node Test "Erster Funktionstest"
+Öffne eine neue Sitzung und sende eine kurze Nachricht. Erscheint die
+Antwort im Verlauf, funktioniert der Chat. Ein neuer Sitzungstitel
+kann kurz danach vom Gateway eintreffen.
+
+Die grüne LED zeigt den Hintergrund-Node, nicht die Chatverbindung.
+Sie ersetzt den Nachrichtentest nicht. Für Chat allein brauchst du
+dem Node weder Dateizugriff noch Befehlsausführung zu erlauben.
+
+@{"Inhalt" LINK MAIN}    @{"Weiter" LINK Fehler}
+@endnode
+
+@node Fehler "Update und Fehlersuche"
+Update: Beende den Chat, folge dem Installer des neuen Pakets und wähle
+die Schublade deiner Installation (bis 0.9.21: SYS:Tools/OpenClaw).
+Bestehende Gateway-Einstellungen, Geräteidentität und Kopplung bleiben
+bei einem normalen Update erhalten. Lösche sie nicht vorsorglich.
+
+Keine Chats? Prüfe in Verbindung zuerst das gewählte Gateway-Profil,
+Adresse und Port. Nutze Verbindung testen. Bei WSS prüfe AmiSSL und
+den Fingerabdruck über einen vertrauenswürdigen Weg.
+
+Keine Freigabeanfrage? Prüfe am Gateway, ob der Versuch überhaupt
+ankommt. Ein falscher Token wird schon vor der Kopplung abgewiesen.
+Eine grüne Node-LED schließt einen Fehler im Chatprofil nicht aus.
+
+Für einen Fehlerbericht: Modell, CPU, OS-Version, Netzwerkstack,
+Companion-Version und genaue Meldung notieren. Keine Tokens beilegen.
+
+@{"Inhalt" LINK MAIN}    @{"Weiter" LINK Credits}
+@endnode
+
+@node Credits "Autor und Lizenzen"
+Entwickelt von Christian Klinger und Dobby, seinem OpenClaw-Assistenten.
+Nativer Client in C mit ReAction für das OpenClaw Gateway.
+AmiCrab ist ein unabhängiger Companion für OpenClaw, kein offizielles
+OpenClaw-Release.
+Monocypher 4.0.3 wird für die Geräteidentität verwendet.
+Das Programm-Icon ist Teil des Projekts und enthält keine fremden
+Grafiken.
+
+Projektlizenz: MIT. Monocypher: BSD-2-Clause. Vollständige Texte und
+weitere Hinweise zur vbcc-Laufzeit stehen in Credits.txt (installiert,
+auch über Projekt > Über AmiCrab ... > Credits & Lizenzen) sowie in
+LICENSE und THIRD-PARTY-NOTICES.txt; beide Installer kopieren diese zwei
+Dateien mit in die gewählte Schublade. Der Quellcode steht im
+separaten -src-Archiv.
+
+@{"Inhalt" LINK MAIN}
+@endnode

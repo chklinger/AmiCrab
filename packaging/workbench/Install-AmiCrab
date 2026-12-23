@@ -1,0 +1,173 @@
+.key DRAWER
+.bra {
+.ket }
+.def DRAWER SYS:Tools/AmiCrab
+; AmiCrab @VERSION@ fallback shell installer (version filled in when staged)
+; Prefer double-clicking the Install icon for the Commodore Installer GUI.
+; Run it in an Amiga Shell from the package drawer:
+;   Execute Install-AmiCrab                       installs into SYS:Tools/AmiCrab
+;   Execute Install-AmiCrab "Work:My Tools/AmiCrab"   any drawer, any volume
+; Installing again into the same drawer updates it and keeps the identity,
+; credentials and node preferences there. OpenClawStart SETUP then writes
+; Start-OpenClawNode, Stop-OpenClawNode and Uninstall-AmiCrab for exactly
+; this drawer. The temporary assign AmiCrabInstall: is removed at the end.
+FailAt 21
+
+If NOT EXISTS AmiCrab
+  Echo "Run Install-AmiCrab from the AmiCrab package drawer (CD there first)."
+  Quit 20
+EndIf
+If NOT EXISTS OpenClawStart
+  Echo "Run Install-AmiCrab from the AmiCrab package drawer (CD there first)."
+  Quit 20
+EndIf
+If NOT EXISTS LICENSE
+  Echo "The package drawer is incomplete: LICENSE is missing."
+  Quit 20
+EndIf
+If NOT EXISTS THIRD-PARTY-NOTICES.txt
+  Echo "The package drawer is incomplete: THIRD-PARTY-NOTICES.txt is missing."
+  Quit 20
+EndIf
+If NOT EXISTS "{DRAWER}"
+  MakeDir "{DRAWER}"
+EndIf
+If NOT EXISTS "{DRAWER}"
+  Echo "Cannot create the drawer *"{DRAWER}*" (does its parent drawer exist?)."
+  Quit 20
+EndIf
+Assign >NIL: AmiCrabInstall: "{DRAWER}"
+If NOT EXISTS AmiCrabInstall:
+  Echo "*"{DRAWER}*" is not a drawer."
+  Quit 20
+EndIf
+
+; An existing installation in this drawer is updated in place; its node is
+; stopped before its program is replaced.
+Set amicrabupdate 0
+If EXISTS AmiCrabInstall:OpenClawNode
+  Set amicrabupdate 1
+  If EXISTS AmiCrabInstall:OpenClawStart
+    AmiCrabInstall:OpenClawStart STOP
+  EndIf
+EndIf
+
+; Existing programs and icons may be protected against overwriting.
+If EXISTS AmiCrabInstall:AmiCrab
+  Protect AmiCrabInstall:AmiCrab +RWD
+EndIf
+If EXISTS AmiCrabInstall:AmiCrab.info
+  Protect AmiCrabInstall:AmiCrab.info +RWD
+EndIf
+If EXISTS AmiCrabInstall:OpenClawNode
+  Protect AmiCrabInstall:OpenClawNode +RWD
+EndIf
+If EXISTS AmiCrabInstall:OpenClawStart
+  Protect AmiCrabInstall:OpenClawStart +RWD
+EndIf
+If EXISTS AmiCrabInstall:LICENSE
+  Protect AmiCrabInstall:LICENSE +RWD
+EndIf
+If EXISTS AmiCrabInstall:THIRD-PARTY-NOTICES.txt
+  Protect AmiCrabInstall:THIRD-PARTY-NOTICES.txt +RWD
+EndIf
+
+Copy AmiCrab TO AmiCrabInstall:AmiCrab CLONE
+Copy AmiCrab.info TO AmiCrabInstall:AmiCrab.info CLONE
+Copy OpenClawNode TO AmiCrabInstall:OpenClawNode CLONE
+Copy OpenClawStart TO AmiCrabInstall:OpenClawStart CLONE
+Copy README.txt TO AmiCrabInstall:README.txt CLONE
+; Help, credits/licenses and the German catalog. Locale settings and LOCALE:
+; are never touched; locale.library finds the catalog in the program drawer.
+Copy AmiCrab.guide TO AmiCrabInstall:AmiCrab.guide CLONE
+Copy Credits.txt TO AmiCrabInstall:Credits.txt CLONE
+; The MIT licence and the third-party notices ship with every installation.
+Copy LICENSE TO AmiCrabInstall:LICENSE CLONE
+Copy THIRD-PARTY-NOTICES.txt TO AmiCrabInstall:THIRD-PARTY-NOTICES.txt CLONE
+If NOT EXISTS AmiCrabInstall:Help
+  MakeDir AmiCrabInstall:Help
+EndIf
+If NOT EXISTS AmiCrabInstall:Help/deutsch
+  MakeDir AmiCrabInstall:Help/deutsch
+EndIf
+Copy Help/deutsch/AmiCrab.guide TO AmiCrabInstall:Help/deutsch/AmiCrab.guide CLONE
+If NOT EXISTS AmiCrabInstall:Catalogs
+  MakeDir AmiCrabInstall:Catalogs
+EndIf
+If NOT EXISTS AmiCrabInstall:Catalogs/deutsch
+  MakeDir AmiCrabInstall:Catalogs/deutsch
+EndIf
+Copy Catalogs/deutsch/OpenClaw.catalog TO AmiCrabInstall:Catalogs/deutsch/OpenClaw.catalog CLONE
+
+; Package files of earlier versions in an updated drawer: the OpenClaw chat
+; program (AmiCrab since 0.9.22), its old icon, the old fixed-drawer launcher
+; and uninstaller (up to 0.9.21) and the help OpenClaw.guide (AmiCrab.guide
+; since 0.9.23). Installation state stays.
+If $amicrabupdate EQ 1
+  If EXISTS AmiCrabInstall:OpenClaw.guide
+    Protect AmiCrabInstall:OpenClaw.guide +RWD
+    Delete AmiCrabInstall:OpenClaw.guide QUIET
+  EndIf
+  If EXISTS AmiCrabInstall:Help/deutsch/OpenClaw.guide
+    Protect AmiCrabInstall:Help/deutsch/OpenClaw.guide +RWD
+    Delete AmiCrabInstall:Help/deutsch/OpenClaw.guide QUIET
+  EndIf
+  If EXISTS AmiCrabInstall:OpenClaw
+    Protect AmiCrabInstall:OpenClaw +RWD
+    Delete AmiCrabInstall:OpenClaw QUIET
+  EndIf
+  If EXISTS AmiCrabInstall:OpenClaw.info
+    Protect AmiCrabInstall:OpenClaw.info +RWD
+    Delete AmiCrabInstall:OpenClaw.info QUIET
+  EndIf
+  If EXISTS AmiCrabInstall:Start-OpenClaw
+    Protect AmiCrabInstall:Start-OpenClaw +RWD
+    Delete AmiCrabInstall:Start-OpenClaw QUIET
+  EndIf
+  If EXISTS AmiCrabInstall:Uninstall-OpenClaw
+    Protect AmiCrabInstall:Uninstall-OpenClaw +RWD
+    Delete AmiCrabInstall:Uninstall-OpenClaw QUIET
+  EndIf
+EndIf
+UnSet amicrabupdate
+
+; Node trust mode: an existing choice stays; new installs start SAFE.
+; Edit OpenClawNode.prefs in the drawer to EXEC=TRUSTED to allow agents
+; every command and file change without approval (see README.txt).
+If NOT EXISTS AmiCrabInstall:OpenClawNode.prefs
+  Echo "EXEC=SAFE" >AmiCrabInstall:OpenClawNode.prefs
+EndIf
+
+If NOT EXISTS AmiCrabInstall:OpenClaw.identity
+  If EXISTS identity.ocid
+    Copy identity.ocid TO AmiCrabInstall:OpenClaw.identity CLONE
+  EndIf
+EndIf
+
+If EXISTS gateway-token
+  If NOT EXISTS AmiCrabInstall:credentials.occr
+    Copy gateway-token TO AmiCrabInstall:gateway-token CLONE
+  EndIf
+  If NOT EXISTS AmiCrabInstall:OpenClawChat.credentials
+    Copy gateway-token TO AmiCrabInstall:OpenClaw.token CLONE
+  EndIf
+Else
+  Echo "Note: no gateway-token in the package; enter the token under Project > Settings > Connection."
+EndIf
+
+Protect AmiCrabInstall:OpenClawNode.prefs RWD
+
+; Protection bits of the package files, and Start-OpenClawNode,
+; Stop-OpenClawNode and Uninstall-AmiCrab for this drawer (quoted paths).
+AmiCrabInstall:OpenClawStart SETUP DRAWER=AmiCrabInstall:
+If WARN
+  Assign AmiCrabInstall: REMOVE
+  Echo "Installation incomplete: the drawer scripts could not be written."
+  Quit 20
+EndIf
+Assign AmiCrabInstall: REMOVE
+Echo "AmiCrab @VERSION@ was installed in *"{DRAWER}*"."
+Echo "Chat: double-click the AmiCrab icon in that drawer."
+Echo "Node: Execute the Start-OpenClawNode and Stop-OpenClawNode scripts there"
+Echo "      (autostart: the Execute line from Start-OpenClawNode in S:User-Startup)."
+Echo "Help: AmiCrab.guide in that drawer (German: Help/deutsch)."

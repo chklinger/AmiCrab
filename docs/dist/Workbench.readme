@@ -1,0 +1,75 @@
+Short:        AmiCrab - OpenClaw companion for Amiga
+Author:       Christian Klinger
+Type:         comm/net
+Version:      @VERSION@
+Architecture: m68k-amigaos
+
+AmiCrab - an OpenClaw Companion for AmigaOS
+===========================================
+Chat with your own OpenClaw assistant from Workbench. Browse and rename
+sessions or start a new one. The assistant runs on the Gateway side.
+An optional background node can provide separately authorized access
+to files, commands and screenshots.
+
+Installation
+------------
+Extract the complete Workbench drawer and double-click Install, then
+choose where to install (proposed: SYS:Tools, giving SYS:Tools/AmiCrab;
+any volume, spaces are fine). Without Commodore Installer, open a Shell in the extracted drawer
+and type: Execute Install-AmiCrab ["Work:My Tools/AmiCrab"]
+
+You need a 68020 or better, 4 MiB Fast RAM, AmigaOS 3.x with ReAction,
+a bsdsocket.library TCP/IP stack and a reachable OpenClaw Gateway.
+Secure WSS profiles require AmiSSL 5.27 and the TLS certificate pin.
+Double-click AmiCrab, select Project / Settings / Connection and enter
+your own Gateway details. Help: AmiCrab.guide in the installed drawer
+(German: Help/deutsch). A German installation walkthrough is in
+AmiCrab-Install.guide. The source is in the matching -src archive.
+
+Changes in 0.9.24
+-----------------
+Both installers now copy LICENSE and THIRD-PARTY-NOTICES.txt into the
+installed drawer, on a fresh install and on an update; Uninstall-AmiCrab
+removes them again.
+
+Changes in 0.9.23
+-----------------
+The help is now called AmiCrab.guide (German: Help/deutsch/AmiCrab.guide)
+and the installation walkthrough AmiCrab-Install.guide; an update removes
+the old OpenClaw.guide. The source archive holds exactly the product
+source, its build files and the portable tests.
+
+Changes in 0.9.22
+-----------------
+AmiCrab is now the program itself, with its own icon (the same picture
+as before). You choose where it goes: the Installer creates the drawer
+AmiCrab in the drawer you pick (proposed SYS:Tools, so SYS:Tools/AmiCrab;
+any volume, spaces allowed); the Shell installer takes the full drawer. The installers write the
+node's start and stop scripts and the uninstaller for that drawer. To
+update 0.9.21 or older, choose the existing drawer (SYS:Tools/OpenClaw):
+identity, credentials, trust mode and settings are kept.
+
+Changes in 0.9.21
+-----------------
+The companion is now called AmiCrab. The window title reads
+"AmiCrab - an OpenClaw Companion for AmigaOS".
+
+Changes in 0.9.20
+-----------------
+Version 0.9.20 updates the documentation and author credits.
+
+If a message cannot be sent, Cancel brings it back to an empty input
+field. If you have already started another draft, the message stays
+on hold and your draft stays intact. Nothing is sent automatically.
+
+Incoming replies no longer wait for the sidebar menu to close.
+The menu closes automatically when a reply arrives.
+
+Credits and licence
+-------------------
+Developed by Christian Klinger and Dobby, his OpenClaw Assistant.
+AmiCrab is an independent companion for OpenClaw, not an official
+OpenClaw release.
+Companion: MIT; device identity: Monocypher 4.0.3 (BSD-2-Clause).
+Keep LICENSE and THIRD-PARTY-NOTICES.txt with this distribution; the
+installers copy both into the installed drawer.

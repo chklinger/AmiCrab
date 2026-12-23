@@ -1,0 +1,372 @@
+; $VER: Install AmiCrab @VERSION@ (@DATE@)
+; Commodore Installer script for AmiCrab - an OpenClaw Companion for AmigaOS.
+; The version above is filled in when the package is staged
+; (scripts/stage-workbench-package.sh, from include/openclaw/oc_version.h).
+; The user chooses where AmiCrab is installed (proposed:
+; SYS:Tools/AmiCrab; any volume, spaces allowed): AmiCrab gets its own
+; drawer "AmiCrab" in the chosen drawer, unless that drawer already holds an
+; installation (it is updated in place) or is itself called AmiCrab. The chat program is AmiCrab with its own tool
+; icon AmiCrab.info; the background node keeps its OpenClaw names. After
+; copying, OpenClawStart SETUP writes the node scripts and the uninstaller
+; for exactly this drawer. Installing again into the same drawer updates it
+; and keeps identity, credentials and node preferences.
+; English by default; German when the Installer itself runs in German
+; (@language "deutsch"). The script never changes the user's Locale
+; preferences or LOCALE:; the German catalog and help live in the program
+; drawer (PROGDIR:Catalogs/deutsch, PROGDIR:Help/deutsch).
+
+(complete 0)
+
+(set source-dir (expandpath (pathonly @icon)))
+(set default-parent "SYS:Tools")
+(set default-drawer (tackon default-parent "AmiCrab"))
+(set knowhow @user-level)
+
+(if (= @language "deutsch")
+(
+    (set msg-where "Wo soll AmiCrab installiert werden? Darin entsteht die Schublade AmiCrab.")
+    (set msg-where-help (cat
+        "Wählen Sie eine Schublade auf einem beliebigen Datenträger; Leerzeichen "
+        "im Namen sind erlaubt. AmiCrab bekommt darin seine eigene Schublade "
+        "AmiCrab; vorgeschlagen ist " default-parent ", also " default-drawer ".\n\n"
+        "Zum Aktualisieren wählen Sie die Schublade der vorhandenen Installation "
+        "selbst (bis 0.9.21: SYS:Tools/OpenClaw); sie wird an Ort und Stelle "
+        "aktualisiert. Identität, Zugangsdaten und Node-Einstellungen bleiben "
+        "dort erhalten."
+    ))
+    (set msg-is-file "Dieser Name gehört zu einer Datei, nicht zu einer Schublade: ")
+    (set msg-update "In dieser Schublade ist AmiCrab bereits installiert; sie wird aktualisiert: ")
+    (set msg-other "Die Schublade existiert und enthält noch kein AmiCrab; die Dateien kommen hinzu: ")
+    (set msg-new "Die Schublade wird neu angelegt: ")
+    (set msg-continue "\n\nAmiCrab-Programme, Symbol, Anleitung, Lizenzen und der deutsche Katalog werden kopiert. Vorhandene Identität und Zugangsdaten bleiben erhalten. Fortfahren?")
+    (set msg-continue-help "Nein bricht ab, bevor Programme beendet oder Dateien verändert werden.")
+    (set msg-yes "Fortfahren")
+    (set msg-no "Abbrechen")
+    (set msg-aborted "Installation auf Wunsch abgebrochen.")
+    (set msg-setup-failed "Die Start-, Stopp- und Deinstallationsskripte konnten nicht geschrieben werden (OpenClawStart SETUP).")
+    (set msg-mode "Wie darf der OpenClaw-Node auf diesem Amiga arbeiten?")
+    (set msg-mode-help (cat
+        "SAFE (Standard): Shell-Befehle außer einer kleinen Leseliste (list, version, ...) "
+        "brauchen eine Freigabe im Gateway; fs.rename, fs.delete, Überschreiben und "
+        "app.update brauchen \"approved\":true.\n\n"
+        "TRUSTED: Jeder Agent mit Zugriff auf diesen Node darf alle Shell-Befehle ausführen "
+        "und Dateien ändern, ohne Freigabe; Überschreiben braucht weiterhin "
+        "\"overwrite\":true. Damit kann der Agent auch Updates von AmiCrab selbst "
+        "installieren. Jeder ausgeführte Befehl und jede Änderung wird in "
+        "T:OpenClawNode.log protokolliert.\n\n"
+        "Die Wahl steht in OpenClawNode.prefs (EXEC=SAFE oder EXEC=TRUSTED) und gilt nach "
+        "dem nächsten Start des Nodes."
+    ))
+    (set msg-safe "SAFE - Freigaben wie bisher")
+    (set msg-trusted "TRUSTED - Agent darf alles ohne Freigabe")
+    (set msg-pretend "SIMULATION - es werden keine Änderungen vorgenommen.\n\n")
+    (set msg-plan "\n\nGeplant: laufenden OpenClaw-Node dieser Schublade stoppen, Programmdateien, Symbol, Anleitung, Lizenzen und Katalog kopieren, Start-/Stopp-/Deinstallationsskripte für diese Schublade erzeugen, Ausführungsmodus ")
+    (set msg-keep ". Identität, Zugangsdaten und die Locale-Einstellungen werden nicht verändert.")
+    (set msg-done "AmiCrab ist installiert in ")
+    (set msg-done-node "\n\nNode starten: Execute ")
+    (set msg-done-stop "\nNode stoppen: Execute ")
+    (set msg-done-auto "\nAutostart: dieselbe Execute-Zeile in S:User-Startup eintragen.")
+)
+(
+    (set msg-where "Where should AmiCrab be installed? A drawer AmiCrab is created there.")
+    (set msg-where-help (cat
+        "Choose a drawer on any volume; spaces in names are fine. AmiCrab gets "
+        "its own drawer AmiCrab in it; proposed is " default-parent ", that is "
+        default-drawer ".\n\n"
+        "To update, choose the drawer of the existing installation itself "
+        "(up to 0.9.21: SYS:Tools/OpenClaw); it is updated in place. Identity, "
+        "credentials and node preferences there are kept."
+    ))
+    (set msg-is-file "This name belongs to a file, not a drawer: ")
+    (set msg-update "AmiCrab is already installed in this drawer; it will be updated: ")
+    (set msg-other "The drawer exists and holds no AmiCrab yet; the files will be added: ")
+    (set msg-new "The drawer will be created: ")
+    (set msg-continue "\n\nThe AmiCrab programs, icon, guide, licenses and the German catalog will be copied. An existing identity and credentials are kept. Continue?")
+    (set msg-continue-help "No stops before any program is ended or any file is changed.")
+    (set msg-yes "Continue")
+    (set msg-no "Cancel")
+    (set msg-aborted "Installation cancelled.")
+    (set msg-setup-failed "The start, stop and uninstall scripts could not be written (OpenClawStart SETUP).")
+    (set msg-mode "How may the OpenClaw node work on this Amiga?")
+    (set msg-mode-help (cat
+        "SAFE (default): Shell commands other than a short read-only list (list, version, ...) "
+        "need approval on the Gateway; fs.rename, fs.delete, overwriting and "
+        "app.update need \"approved\":true.\n\n"
+        "TRUSTED: every agent with access to this node may run every Shell command "
+        "and change files without approval; overwriting still needs "
+        "\"overwrite\":true. This also lets the agent install updates of AmiCrab "
+        "itself. Every command run and every change is logged in "
+        "T:OpenClawNode.log.\n\n"
+        "The choice is stored in OpenClawNode.prefs (EXEC=SAFE or EXEC=TRUSTED) and applies "
+        "after the next start of the node."
+    ))
+    (set msg-safe "SAFE - approvals as before")
+    (set msg-trusted "TRUSTED - the agent may do everything without approval")
+    (set msg-pretend "PRETEND - no changes are made.\n\n")
+    (set msg-plan "\n\nPlanned: stop this drawer's running OpenClaw node, copy programs, icon, guide, licenses and catalog, write the start, stop and uninstall scripts for this drawer, execution mode ")
+    (set msg-keep ". Identity, credentials and Locale settings are not changed.")
+    (set msg-done "AmiCrab is installed in ")
+    (set msg-done-node "\n\nStart the node: Execute ")
+    (set msg-done-stop "\nStop the node: Execute ")
+    (set msg-done-auto "\nAutostart: add the same Execute line to S:User-Startup.")
+))
+
+; Where: proposed SYS:Tools (that is SYS:Tools/AmiCrab), any volume,
+; spaces allowed. Installer's askdir returns an existing drawer.
+(set place (askdir
+    (prompt msg-where)
+    (help msg-where-help)
+    (default default-parent)
+))
+(if (= (strlen place) 0)
+    (set place default-parent)
+)
+; An existing installation, or a drawer named AmiCrab, is the target itself;
+; otherwise AmiCrab gets its own drawer there.
+(if (<> (exists (tackon place "OpenClawNode")) 0)
+    (set target place)
+    (if (= (fileonly place) "AmiCrab")
+        (set target place)
+        (set target (tackon place "AmiCrab"))
+    )
+)
+(if (= (exists target) 1)
+    (abort (cat msg-is-file target))
+)
+
+; An existing installation in this drawer is updated in place.
+(set was-installed (exists (tackon target "OpenClawNode")))
+(if (= (exists target) 2)
+    (if (<> was-installed 0)
+        (set target-state (cat msg-update target))
+        (set target-state (cat msg-other target))
+    )
+    (set target-state (cat msg-new target))
+)
+
+(if (= knowhow 1)
+    (message target-state)
+)
+
+(if (= knowhow 2)
+(
+    (if (= (askbool
+        (prompt (cat target-state msg-continue))
+        (help msg-continue-help)
+        (choices msg-yes msg-no)
+        (default 1)
+    ) 0)
+        (abort msg-aborted)
+    )
+))
+
+; Node trust mode (OpenClawNode.prefs, installation state like the identity).
+; SAFE keeps the approval rules; TRUSTED lets agents run every command and
+; change files without approval. Novice installs keep an existing choice and
+; create SAFE otherwise.
+(set prefs-file (tackon target "OpenClawNode.prefs"))
+(set exec-current 0)
+(if (exists prefs-file)
+    ; Search returns 0 when found, 5 when not (keywords: a bare EXEC=TRUSTED
+    ; argument is a ReadArgs error, RC 20).
+    (if (= (run (cat "Search >NIL: FROM \"" prefs-file "\" SEARCH \"EXEC=TRUSTED\" QUIET")) 0)
+        (set exec-current 1)
+    )
+)
+(set exec-mode exec-current)
+(set exec-chosen 0)
+(if (>= knowhow 1)
+(
+    (set exec-mode (askchoice
+        (prompt msg-mode)
+        (help msg-mode-help)
+        (choices msg-safe msg-trusted)
+        (default exec-current)
+    ))
+    (set exec-chosen 1)
+))
+
+(set @default-dest target)
+
+(if @pretend
+(
+    (message (cat msg-pretend target-state msg-plan (if (= exec-mode 1) "TRUSTED" "SAFE") msg-keep))
+)
+(
+    (if (= (exists target) 0)
+        (makedir target)
+    )
+
+    ; The node of this installation is stopped before its program is replaced.
+    (if (exists (tackon target "OpenClawStart"))
+        (run (cat "\"" (tackon target "OpenClawStart") "\" STOP"))
+    )
+
+    ; Existing programs and icons may be protected against overwriting.
+    (if (exists (tackon target "AmiCrab"))
+        (protect (tackon target "AmiCrab") "+rwd")
+    )
+    (if (exists (tackon target "AmiCrab.info"))
+        (protect (tackon target "AmiCrab.info") "+rwd")
+    )
+    (if (exists (tackon target "OpenClawNode"))
+        (protect (tackon target "OpenClawNode") "+rwd")
+    )
+    (if (exists (tackon target "OpenClawStart"))
+        (protect (tackon target "OpenClawStart") "+rwd")
+    )
+    ; The licence texts may be protected against overwriting as well.
+    (if (exists (tackon target "LICENSE"))
+        (protect (tackon target "LICENSE") "+rwd")
+    )
+    (if (exists (tackon target "THIRD-PARTY-NOTICES.txt"))
+        (protect (tackon target "THIRD-PARTY-NOTICES.txt") "+rwd")
+    )
+
+    (copyfiles (source (tackon source-dir "AmiCrab"))
+        (dest target)
+    )
+    (copyfiles (source (tackon source-dir "AmiCrab.info"))
+        (dest target)
+    )
+    (copyfiles (source (tackon source-dir "OpenClawNode"))
+        (dest target)
+    )
+    (copyfiles (source (tackon source-dir "OpenClawStart"))
+        (dest target)
+    )
+    (copyfiles (source (tackon source-dir "README.txt"))
+        (dest target)
+    )
+    ; Help, credits/licenses and the German catalog (About page, locale.library).
+    (copyfiles (source (tackon source-dir "AmiCrab.guide"))
+        (dest target)
+    )
+    (copyfiles (source (tackon source-dir "Credits.txt"))
+        (dest target)
+    )
+    ; The MIT licence and the third-party notices ship with every
+    ; installation, on a fresh install and on an update.
+    (copyfiles (source (tackon source-dir "LICENSE"))
+        (dest target)
+    )
+    (copyfiles (source (tackon source-dir "THIRD-PARTY-NOTICES.txt"))
+        (dest target)
+    )
+    (makedir (tackon target "Help"))
+    (makedir (tackon target "Help/deutsch"))
+    (copyfiles (source (tackon source-dir "Help/deutsch/AmiCrab.guide"))
+        (dest (tackon target "Help/deutsch"))
+    )
+    (makedir (tackon target "Catalogs"))
+    (makedir (tackon target "Catalogs/deutsch"))
+    (copyfiles (source (tackon source-dir "Catalogs/deutsch/OpenClaw.catalog"))
+        (dest (tackon target "Catalogs/deutsch"))
+    )
+
+    ; Package files of earlier versions in an updated drawer: the OpenClaw
+    ; chat program (AmiCrab since 0.9.22), its old icon, the old fixed-drawer
+    ; launcher and uninstaller (up to 0.9.21) and the help OpenClaw.guide
+    ; (AmiCrab.guide since 0.9.23). Only package payload; installation state
+    ; stays.
+    (if (<> was-installed 0)
+    (
+        (if (exists (tackon target "OpenClaw.guide"))
+        (
+            (protect (tackon target "OpenClaw.guide") "+rwd")
+            (delete (tackon target "OpenClaw.guide"))
+        ))
+        (if (exists (tackon target "Help/deutsch/OpenClaw.guide"))
+        (
+            (protect (tackon target "Help/deutsch/OpenClaw.guide") "+rwd")
+            (delete (tackon target "Help/deutsch/OpenClaw.guide"))
+        ))
+        (if (exists (tackon target "OpenClaw"))
+        (
+            (protect (tackon target "OpenClaw") "+rwd")
+            (delete (tackon target "OpenClaw"))
+        ))
+        (if (exists (tackon target "OpenClaw.info"))
+        (
+            (protect (tackon target "OpenClaw.info") "+rwd")
+            (delete (tackon target "OpenClaw.info"))
+        ))
+        (if (exists (tackon target "Start-OpenClaw"))
+        (
+            (protect (tackon target "Start-OpenClaw") "+rwd")
+            (delete (tackon target "Start-OpenClaw"))
+        ))
+        (if (exists (tackon target "Uninstall-OpenClaw"))
+        (
+            (protect (tackon target "Uninstall-OpenClaw") "+rwd")
+            (delete (tackon target "Uninstall-OpenClaw"))
+        ))
+    ))
+
+    ; The trust mode goes into OpenClawNode.prefs through OpenClawStart SETUP
+    ; below, which keeps the node's Gateway address and every other line.
+    (if (= exec-chosen 1)
+        (set exec-arg (if (= exec-mode 1) " EXEC=TRUSTED" " EXEC=SAFE"))
+        (set exec-arg (if (= (exists prefs-file) 0) " EXEC=SAFE" ""))
+    )
+
+    ; Device identity and credentials are installation state, not payload updates.
+    ; Without a provisioned identity.ocid the chat window creates one on first
+    ; start from keyboard and mouse entropy.
+    (if (= (exists (tackon target "OpenClaw.identity")) 0)
+    (
+        (if (exists (tackon source-dir "identity.ocid"))
+        (
+            (copyfiles (source (tackon source-dir "identity.ocid"))
+                (dest target)
+                (newname "OpenClaw.identity")
+            )
+        ))
+    ))
+
+    (if (exists (tackon source-dir "gateway-token"))
+    (
+        (if (= (exists (tackon target "credentials.occr")) 0)
+        (
+            (copyfiles (source (tackon source-dir "gateway-token"))
+                (dest target)
+            )
+        ))
+        (if (= (exists (tackon target "OpenClawChat.credentials")) 0)
+        (
+            (copyfiles (source (tackon source-dir "gateway-token"))
+                (dest target)
+                (newname "OpenClaw.token")
+            )
+        ))
+    ))
+
+    ; Never trust protection bits after transport through SMB or another host FS.
+    (protect (tackon target "AmiCrab") "+rwed")
+    (protect (tackon target "OpenClawNode") "+rwed")
+    (protect (tackon target "OpenClawStart") "+rwed")
+    (protect (tackon target "README.txt") "+rwd-e")
+    (protect (tackon target "AmiCrab.info") "+rwd-e")
+    (protect (tackon target "AmiCrab.guide") "+rwd-e")
+    (protect (tackon target "Credits.txt") "+rwd-e")
+    (protect (tackon target "LICENSE") "+rwd-e")
+    (protect (tackon target "THIRD-PARTY-NOTICES.txt") "+rwd-e")
+    (protect (tackon target "Help/deutsch/AmiCrab.guide") "+rwd-e")
+    (protect (tackon target "Catalogs/deutsch/OpenClaw.catalog") "+rwd-e")
+
+    ; Start-OpenClawNode, Stop-OpenClawNode and Uninstall-AmiCrab name this
+    ; drawer; the installed OpenClawStart writes them (quoted paths) and sets
+    ; the chosen trust mode.
+    (if (<> (run (cat "\"" (tackon target "OpenClawStart") "\" SETUP DRAWER=\"" target "\"" exec-arg)) 0)
+        (abort msg-setup-failed)
+    )
+
+    (if (>= knowhow 1)
+        (message (cat msg-done target
+            msg-done-node "\"" (tackon target "Start-OpenClawNode") "\""
+            msg-done-stop "\"" (tackon target "Stop-OpenClawNode") "\""
+            msg-done-auto))
+    )
+))
+
+(complete 100)

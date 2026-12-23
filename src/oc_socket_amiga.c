@@ -1,0 +1,544 @@
+#include <limits.h>
+#include <errno.h>
+#include <string.h>
+
+#include <exec/libraries.h>
+#include <proto/exec.h>
+#include <proto/socket.h>
+#include <proto/amissl.h>
+#include <proto/amisslmaster.h>
+#include <libraries/amissl.h>
+#include <libraries/amisslmaster.h>
+#include <amissl/amissl.h>
+#include <openssl/evp.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
+#include <sys/socket.h>
+#include <sys/errno.h>
+#include <sys/filio.h>
+#include <netinet/in.h>
+#include <netdb.h>
+
+#include "openclaw/oc_socket_amiga.h"
+#include "openclaw/oc_tls.h"
+
+struct Library *SocketBase = NULL;
+struct Library *AmiSSLMasterBase = NULL;
+struct Library *AmiSSLBase = NULL;
+struct Library *AmiSSLExtBase = NULL;
+
+void oc_amiga_socket_init(oc_amiga_socket *socket_state)
+{
+    if (socket_state == NULL) return;
+    socket_state->descriptor = -1L;
+    socket_state->library_open = 0;
+    socket_state->amissl_open = 0;
+    socket_state->tls_context = NULL;
+    socket_state->tls_session = NULL;
+}
+
+static oc_socket_result set_nonblocking(oc_amiga_socket *socket_state, long enabled)
+{
+    return IoctlSocket(socket_state->descriptor, FIONBIO, (APTR)&enabled) < 0L
+        ? OC_SOCKET_IO_FAILED : OC_SOCKET_OK;
+}
+
+static oc_socket_result wait_socket(
+    oc_amiga_socket *socket_state,
+    int want_write,
+    unsigned int timeout_ms,
+    oc_socket_cancel_fn cancelled,
+    void *cancel_context)
+{
+    unsigned int waited_ms;
+    waited_ms = 0U;
+    while (waited_ms < timeout_ms) {
+        fd_set read_set;
+        fd_set write_set;
+        struct timeval timeout;
+        unsigned int slice_ms;
+        long selected;
+        if (cancelled != NULL && cancelled(cancel_context)) return OC_SOCKET_CANCELLED;
+        slice_ms = timeout_ms - waited_ms;
+        if (slice_ms > 100U) slice_ms = 100U;
+        FD_ZERO(&read_set);
+        FD_ZERO(&write_set);
+        if (want_write) FD_SET(socket_state->descriptor, &write_set);
+        else FD_SET(socket_state->descriptor, &read_set);
+        timeout.tv_secs = 0L;
+        timeout.tv_micro = (long)slice_ms * 1000L;
+        selected = WaitSelect(socket_state->descriptor + 1L,
+            want_write ? NULL : &read_set, want_write ? &write_set : NULL,
+            NULL, &timeout, NULL);
+        if (selected < 0L) return OC_SOCKET_IO_FAILED;
+        if (selected > 0L) return OC_SOCKET_OK;
+        waited_ms += slice_ms;
+    }
+    return OC_SOCKET_TIMEOUT;
+}
+
+oc_socket_result oc_amiga_socket_open(oc_amiga_socket *socket_state)
+{
+    if (socket_state == NULL || socket_state->library_open || socket_state->descriptor >= 0L || SocketBase != NULL)
+        return OC_SOCKET_INVALID_ARGUMENT;
+    SocketBase = OpenLibrary("bsdsocket.library", 4UL);
+    if (SocketBase == NULL) return OC_SOCKET_LIBRARY_UNAVAILABLE;
+    socket_state->library_open = 1;
+    socket_state->descriptor = socket(AF_INET, SOCK_STREAM, 0);
+    if (socket_state->descriptor < 0L) {
+        CloseLibrary(SocketBase);
+        SocketBase = NULL;
+        socket_state->library_open = 0;
+        return OC_SOCKET_CREATE_FAILED;
+    }
+    return OC_SOCKET_OK;
+}
+
+oc_socket_result oc_amiga_socket_connect_cancellable(
+    oc_amiga_socket *socket_state,
+    const char *host,
+    unsigned int port,
+    oc_socket_cancel_fn cancelled,
+    void *cancel_context)
+{
+    struct sockaddr_in address;
+    struct hostent *resolved;
+    fd_set write_set;
+    struct timeval timeout;
+    unsigned int waited_ms;
+    long nonblocking;
+    long connect_result;
+    long socket_error;
+    socklen_t error_length;
+    if (socket_state == NULL || socket_state->descriptor < 0L || host == NULL || host[0] == '\0' ||
+        port == 0U || port > 65535U) return OC_SOCKET_INVALID_ARGUMENT;
+    if (cancelled != NULL && cancelled(cancel_context)) return OC_SOCKET_CANCELLED;
+    memset(&address, 0, sizeof(address));
+    address.sin_len = (unsigned char)sizeof(address);
+    address.sin_family = AF_INET;
+    address.sin_port = htons((unsigned short)port);
+    address.sin_addr.s_addr = inet_addr((char *)host);
+    if (address.sin_addr.s_addr == INADDR_NONE) {
+        resolved = gethostbyname((char *)host);
+        if (resolved == NULL || resolved->h_addr_list == NULL || resolved->h_addr_list[0] == NULL ||
+            resolved->h_length != (long)sizeof(address.sin_addr)) return OC_SOCKET_RESOLVE_FAILED;
+        memcpy(&address.sin_addr, resolved->h_addr_list[0], sizeof(address.sin_addr));
+    }
+    nonblocking = 1L;
+    if (IoctlSocket(socket_state->descriptor, FIONBIO, (APTR)&nonblocking) < 0L) return OC_SOCKET_CONNECT_FAILED;
+    connect_result = connect(socket_state->descriptor, (struct sockaddr *)&address, (long)sizeof(address));
+    if (connect_result < 0L) {
+        long socket_errno;
+        socket_errno = Errno();
+        if (socket_errno != EINPROGRESS && socket_errno != EWOULDBLOCK) {
+            nonblocking = 0L;
+            IoctlSocket(socket_state->descriptor, FIONBIO, (APTR)&nonblocking);
+            return OC_SOCKET_CONNECT_FAILED;
+        }
+        FD_ZERO(&write_set);
+        FD_SET(socket_state->descriptor, &write_set);
+        waited_ms = 0U;
+        while (waited_ms < 10000U) {
+            long selected;
+            if (cancelled != NULL && cancelled(cancel_context)) {
+                nonblocking = 0L;
+                IoctlSocket(socket_state->descriptor, FIONBIO, (APTR)&nonblocking);
+                return OC_SOCKET_CANCELLED;
+            }
+            FD_ZERO(&write_set);
+            FD_SET(socket_state->descriptor, &write_set);
+            timeout.tv_secs = 0L;
+            timeout.tv_micro = 100000L;
+            selected = WaitSelect(socket_state->descriptor + 1L, NULL, &write_set, NULL, &timeout, NULL);
+            if (selected < 0L) {
+                nonblocking = 0L;
+                IoctlSocket(socket_state->descriptor, FIONBIO, (APTR)&nonblocking);
+                return OC_SOCKET_CONNECT_FAILED;
+            }
+            if (selected > 0L && FD_ISSET(socket_state->descriptor, &write_set)) break;
+            waited_ms += 100U;
+        }
+        if (waited_ms >= 10000U) {
+            nonblocking = 0L;
+            IoctlSocket(socket_state->descriptor, FIONBIO, (APTR)&nonblocking);
+            return OC_SOCKET_TIMEOUT;
+        }
+        socket_error = 0L;
+        error_length = (socklen_t)sizeof(socket_error);
+        if (getsockopt(socket_state->descriptor, SOL_SOCKET, SO_ERROR, &socket_error, &error_length) < 0L || socket_error != 0L) {
+            nonblocking = 0L;
+            IoctlSocket(socket_state->descriptor, FIONBIO, (APTR)&nonblocking);
+            return OC_SOCKET_CONNECT_FAILED;
+        }
+    }
+    nonblocking = 0L;
+    if (IoctlSocket(socket_state->descriptor, FIONBIO, (APTR)&nonblocking) < 0L) return OC_SOCKET_CONNECT_FAILED;
+    return OC_SOCKET_OK;
+}
+
+oc_socket_result oc_amiga_socket_connect(oc_amiga_socket *socket_state, const char *host, unsigned int port)
+{
+    return oc_amiga_socket_connect_cancellable(socket_state, host, port, NULL, NULL);
+}
+
+oc_socket_result oc_amiga_socket_enable_tls(
+    oc_amiga_socket *socket_state,
+    const char *host,
+    const char *fingerprint,
+    oc_socket_cancel_fn cancelled,
+    void *cancel_context)
+{
+    unsigned char expected[OC_TLS_SHA256_BYTES];
+    unsigned char actual[EVP_MAX_MD_SIZE];
+    unsigned int actual_length;
+    SSL_CTX *context;
+    SSL *session;
+    X509 *certificate;
+    unsigned int waited_ms;
+    long blocking;
+    int connected;
+    if (socket_state == NULL || socket_state->descriptor < 0L || host == NULL ||
+        host[0] == '\0' || socket_state->amissl_open ||
+        !oc_tls_fingerprint_parse(fingerprint, expected))
+        return OC_SOCKET_TLS_FINGERPRINT_INVALID;
+    AmiSSLMasterBase = OpenLibrary("amisslmaster.library", AMISSLMASTER_MIN_VERSION);
+    if (AmiSSLMasterBase == NULL) return OC_SOCKET_TLS_UNAVAILABLE;
+    if (OpenAmiSSLTags(AMISSL_CURRENT_VERSION,
+            AmiSSL_UsesOpenSSLStructs, FALSE,
+            AmiSSL_GetAmiSSLBase, &AmiSSLBase,
+            AmiSSL_GetAmiSSLExtBase, &AmiSSLExtBase,
+            AmiSSL_SocketBase, SocketBase,
+            AmiSSL_ErrNoPtr, &errno,
+            TAG_DONE) != 0) {
+        CloseLibrary(AmiSSLMasterBase);
+        AmiSSLMasterBase = NULL;
+        AmiSSLBase = NULL;
+        AmiSSLExtBase = NULL;
+        return OC_SOCKET_TLS_UNAVAILABLE;
+    }
+    socket_state->amissl_open = 1;
+    context = SSL_CTX_new(TLS_client_method());
+    if (context == NULL) return OC_SOCKET_TLS_HANDSHAKE_FAILED;
+    socket_state->tls_context = context;
+    /* Trust comes from the exact certificate pin, not from a CA store; the
+     * handshake still proves possession of the pinned certificate's key. */
+    SSL_CTX_set_verify(context, SSL_VERIFY_NONE, NULL);
+    if (SSL_CTX_set_min_proto_version(context, TLS1_2_VERSION) != 1)
+        return OC_SOCKET_TLS_HANDSHAKE_FAILED;
+    session = SSL_new(context);
+    if (session == NULL) return OC_SOCKET_TLS_HANDSHAKE_FAILED;
+    socket_state->tls_session = session;
+    if (SSL_set_fd(session, (int)socket_state->descriptor) != 1 ||
+        SSL_set_tlsext_host_name(session, host) != 1)
+        return OC_SOCKET_TLS_HANDSHAKE_FAILED;
+    if (set_nonblocking(socket_state, 1L) != OC_SOCKET_OK)
+        return OC_SOCKET_TLS_HANDSHAKE_FAILED;
+    connected = 0;
+    waited_ms = 0U;
+    while (waited_ms < 15000U) {
+        int result;
+        int ssl_error;
+        oc_socket_result waited;
+        if (cancelled != NULL && cancelled(cancel_context)) {
+            (void)set_nonblocking(socket_state, 0L);
+            return OC_SOCKET_CANCELLED;
+        }
+        result = SSL_connect(session);
+        if (result == 1) { connected = 1; break; }
+        ssl_error = SSL_get_error(session, result);
+        if (ssl_error != SSL_ERROR_WANT_READ && ssl_error != SSL_ERROR_WANT_WRITE) break;
+        waited = wait_socket(socket_state, ssl_error == SSL_ERROR_WANT_WRITE,
+            100U, cancelled, cancel_context);
+        if (waited == OC_SOCKET_CANCELLED) {
+            (void)set_nonblocking(socket_state, 0L);
+            return waited;
+        }
+        if (waited != OC_SOCKET_OK && waited != OC_SOCKET_TIMEOUT) break;
+        waited_ms += 100U;
+    }
+    blocking = 0L;
+    if (set_nonblocking(socket_state, blocking) != OC_SOCKET_OK || !connected)
+        return connected ? OC_SOCKET_IO_FAILED : OC_SOCKET_TLS_HANDSHAKE_FAILED;
+    certificate = SSL_get1_peer_certificate(session);
+    if (certificate == NULL) return OC_SOCKET_TLS_CERTIFICATE_MISSING;
+    actual_length = 0U;
+    connected = X509_digest(certificate, EVP_sha256(), actual, &actual_length) == 1;
+    X509_free(certificate);
+    if (!connected || actual_length != OC_TLS_SHA256_BYTES)
+        return OC_SOCKET_TLS_CERTIFICATE_MISSING;
+    if (memcmp(actual, expected, OC_TLS_SHA256_BYTES) != 0)
+        return OC_SOCKET_TLS_FINGERPRINT_MISMATCH;
+    return OC_SOCKET_OK;
+}
+
+static oc_socket_result tls_send_all(
+    oc_amiga_socket *socket_state,
+    const unsigned char *bytes,
+    size_t length,
+    oc_socket_cancel_fn cancelled,
+    void *cancel_context)
+{
+    SSL *session;
+    size_t sent;
+    int cancellable;
+    session = (SSL *)socket_state->tls_session;
+    sent = 0U;
+    cancellable = cancelled != NULL;
+    if (cancellable && set_nonblocking(socket_state, 1L) != OC_SOCKET_OK)
+        return OC_SOCKET_IO_FAILED;
+    while (sent < length) {
+        size_t piece;
+        int result;
+        int ssl_error;
+        piece = length - sent;
+        if (piece > 16384U) piece = 16384U;
+        if (cancelled != NULL && cancelled(cancel_context)) {
+            (void)set_nonblocking(socket_state, 0L);
+            return OC_SOCKET_CANCELLED;
+        }
+        result = SSL_write(session, bytes + sent, (int)piece);
+        if (result > 0) { sent += (size_t)result; continue; }
+        ssl_error = SSL_get_error(session, result);
+        if (cancellable && (ssl_error == SSL_ERROR_WANT_READ ||
+                ssl_error == SSL_ERROR_WANT_WRITE)) {
+            oc_socket_result waited;
+            waited = wait_socket(socket_state, ssl_error == SSL_ERROR_WANT_WRITE,
+                100U, cancelled, cancel_context);
+            if (waited == OC_SOCKET_OK || waited == OC_SOCKET_TIMEOUT) continue;
+            (void)set_nonblocking(socket_state, 0L);
+            return waited;
+        }
+        if (cancellable) (void)set_nonblocking(socket_state, 0L);
+        return ssl_error == SSL_ERROR_ZERO_RETURN ? OC_SOCKET_CLOSED : OC_SOCKET_IO_FAILED;
+    }
+    if (cancellable && set_nonblocking(socket_state, 0L) != OC_SOCKET_OK)
+        return OC_SOCKET_IO_FAILED;
+    return OC_SOCKET_OK;
+}
+
+oc_socket_result oc_amiga_socket_send_all(oc_amiga_socket *socket_state, const void *data, size_t length)
+{
+    const unsigned char *bytes;
+    size_t sent;
+    if (socket_state == NULL || socket_state->descriptor < 0L || (data == NULL && length != 0U))
+        return OC_SOCKET_INVALID_ARGUMENT;
+    bytes = (const unsigned char *)data;
+    if (socket_state->tls_session != NULL)
+        return tls_send_all(socket_state, bytes, length, NULL, NULL);
+    sent = 0U;
+    while (sent < length) {
+        size_t remaining;
+        long result;
+        remaining = length - sent;
+        if (remaining > (size_t)LONG_MAX) remaining = (size_t)LONG_MAX;
+        result = send(socket_state->descriptor, (void *)(bytes + sent), (long)remaining, 0L);
+        if (result <= 0L) return result == 0L ? OC_SOCKET_CLOSED : OC_SOCKET_IO_FAILED;
+        sent += (size_t)result;
+    }
+    return OC_SOCKET_OK;
+}
+
+oc_socket_result oc_amiga_socket_send_all_cancellable(
+    oc_amiga_socket *socket_state,
+    const void *data,
+    size_t length,
+    oc_socket_cancel_fn cancelled,
+    void *cancel_context)
+{
+    const unsigned char *bytes;
+    size_t sent;
+    long nonblocking;
+    if (socket_state == NULL || socket_state->descriptor < 0L || (data == NULL && length != 0U))
+        return OC_SOCKET_INVALID_ARGUMENT;
+    bytes = (const unsigned char *)data;
+    if (socket_state->tls_session != NULL)
+        return tls_send_all(socket_state, bytes, length, cancelled, cancel_context);
+    sent = 0U;
+    nonblocking = 1L;
+    if (IoctlSocket(socket_state->descriptor, FIONBIO, (APTR)&nonblocking) < 0L) return OC_SOCKET_IO_FAILED;
+    while (sent < length) {
+        fd_set write_set;
+        struct timeval timeout;
+        size_t remaining;
+        long result;
+        if (cancelled != NULL && cancelled(cancel_context)) {
+            nonblocking = 0L;
+            IoctlSocket(socket_state->descriptor, FIONBIO, (APTR)&nonblocking);
+            return OC_SOCKET_CANCELLED;
+        }
+        FD_ZERO(&write_set);
+        FD_SET(socket_state->descriptor, &write_set);
+        timeout.tv_secs = 0L;
+        timeout.tv_micro = 100000L;
+        result = WaitSelect(socket_state->descriptor + 1L, NULL, &write_set, NULL, &timeout, NULL);
+        if (result < 0L) {
+            nonblocking = 0L;
+            IoctlSocket(socket_state->descriptor, FIONBIO, (APTR)&nonblocking);
+            return OC_SOCKET_IO_FAILED;
+        }
+        if (result == 0L) continue;
+        remaining = length - sent;
+        if (remaining > 4096U) remaining = 4096U;
+        result = send(socket_state->descriptor, (void *)(bytes + sent), (long)remaining, 0L);
+        if (result < 0L) {
+            long socket_errno;
+            socket_errno = Errno();
+            if (socket_errno == EWOULDBLOCK) continue;
+            nonblocking = 0L;
+            IoctlSocket(socket_state->descriptor, FIONBIO, (APTR)&nonblocking);
+            return OC_SOCKET_IO_FAILED;
+        }
+        if (result == 0L) {
+            nonblocking = 0L;
+            IoctlSocket(socket_state->descriptor, FIONBIO, (APTR)&nonblocking);
+            return OC_SOCKET_CLOSED;
+        }
+        sent += (size_t)result;
+    }
+    nonblocking = 0L;
+    if (IoctlSocket(socket_state->descriptor, FIONBIO, (APTR)&nonblocking) < 0L) return OC_SOCKET_IO_FAILED;
+    return OC_SOCKET_OK;
+}
+
+oc_socket_result oc_amiga_socket_receive(
+    oc_amiga_socket *socket_state,
+    void *data,
+    size_t capacity,
+    size_t *received)
+{
+    long result;
+    if (socket_state == NULL || socket_state->descriptor < 0L || data == NULL || capacity == 0U ||
+        received == NULL) return OC_SOCKET_INVALID_ARGUMENT;
+    if (capacity > (size_t)LONG_MAX) capacity = (size_t)LONG_MAX;
+    if (socket_state->tls_session != NULL) {
+        int ssl_result;
+        int ssl_error;
+        if (capacity > 32767U) capacity = 32767U;
+        ssl_result = SSL_read((SSL *)socket_state->tls_session, data, (int)capacity);
+        if (ssl_result > 0) { *received = (size_t)ssl_result; return OC_SOCKET_OK; }
+        ssl_error = SSL_get_error((SSL *)socket_state->tls_session, ssl_result);
+        *received = 0U;
+        return ssl_error == SSL_ERROR_ZERO_RETURN ? OC_SOCKET_CLOSED : OC_SOCKET_IO_FAILED;
+    }
+    result = recv(socket_state->descriptor, data, (long)capacity, 0L);
+    if (result < 0L) return OC_SOCKET_IO_FAILED;
+    if (result == 0L) { *received = 0U; return OC_SOCKET_CLOSED; }
+    *received = (size_t)result;
+    return OC_SOCKET_OK;
+}
+
+oc_socket_result oc_amiga_socket_receive_wait(
+    oc_amiga_socket *socket_state,
+    void *data,
+    size_t capacity,
+    size_t *received,
+    unsigned int timeout_ms,
+    oc_socket_cancel_fn cancelled,
+    void *cancel_context)
+{
+    unsigned int waited_ms;
+    if (socket_state == NULL || socket_state->descriptor < 0L || data == NULL || capacity == 0U ||
+        received == NULL || timeout_ms == 0U) return OC_SOCKET_INVALID_ARGUMENT;
+    if (socket_state->tls_session != NULL) {
+        SSL *session;
+        unsigned int waited;
+        int want_write;
+        session = (SSL *)socket_state->tls_session;
+        waited = 0U;
+        want_write = 0;
+        if (set_nonblocking(socket_state, 1L) != OC_SOCKET_OK) return OC_SOCKET_IO_FAILED;
+        while (waited < timeout_ms) {
+            oc_socket_result ready;
+            int result;
+            int ssl_error;
+            unsigned int slice;
+            if (cancelled != NULL && cancelled(cancel_context)) {
+                (void)set_nonblocking(socket_state, 0L);
+                return OC_SOCKET_CANCELLED;
+            }
+            if (SSL_pending(session) == 0) {
+                slice = timeout_ms - waited;
+                if (slice > 100U) slice = 100U;
+                ready = wait_socket(socket_state, want_write, slice,
+                    cancelled, cancel_context);
+                if (ready == OC_SOCKET_CANCELLED || ready == OC_SOCKET_IO_FAILED) {
+                    (void)set_nonblocking(socket_state, 0L);
+                    return ready;
+                }
+                if (ready == OC_SOCKET_TIMEOUT) { waited += slice; continue; }
+            }
+            if (capacity > 32767U) capacity = 32767U;
+            result = SSL_read(session, data, (int)capacity);
+            if (result > 0) {
+                *received = (size_t)result;
+                if (set_nonblocking(socket_state, 0L) != OC_SOCKET_OK)
+                    return OC_SOCKET_IO_FAILED;
+                return OC_SOCKET_OK;
+            }
+            ssl_error = SSL_get_error(session, result);
+            if (ssl_error == SSL_ERROR_ZERO_RETURN) {
+                *received = 0U;
+                (void)set_nonblocking(socket_state, 0L);
+                return OC_SOCKET_CLOSED;
+            }
+            if (ssl_error != SSL_ERROR_WANT_READ && ssl_error != SSL_ERROR_WANT_WRITE) {
+                (void)set_nonblocking(socket_state, 0L);
+                return OC_SOCKET_IO_FAILED;
+            }
+            want_write = ssl_error == SSL_ERROR_WANT_WRITE;
+        }
+        (void)set_nonblocking(socket_state, 0L);
+        return OC_SOCKET_TIMEOUT;
+    }
+    waited_ms = 0U;
+    while (waited_ms < timeout_ms) {
+        fd_set read_set;
+        struct timeval timeout;
+        unsigned int slice_ms;
+        long selected;
+        if (cancelled != NULL && cancelled(cancel_context)) return OC_SOCKET_CANCELLED;
+        slice_ms = timeout_ms - waited_ms;
+        if (slice_ms > 100U) slice_ms = 100U;
+        FD_ZERO(&read_set);
+        FD_SET(socket_state->descriptor, &read_set);
+        timeout.tv_secs = 0L;
+        timeout.tv_micro = (long)slice_ms * 1000L;
+        selected = WaitSelect(socket_state->descriptor + 1L, &read_set, NULL, NULL, &timeout, NULL);
+        if (selected < 0L) return OC_SOCKET_IO_FAILED;
+        if (selected > 0L && FD_ISSET(socket_state->descriptor, &read_set))
+            return oc_amiga_socket_receive(socket_state, data, capacity, received);
+        waited_ms += slice_ms;
+    }
+    return OC_SOCKET_TIMEOUT;
+}
+
+void oc_amiga_socket_close(oc_amiga_socket *socket_state)
+{
+    if (socket_state == NULL) return;
+    if (socket_state->tls_session != NULL) {
+        /* A peer may omit close_notify.  Never let teardown hold the Amiga. */
+        (void)set_nonblocking(socket_state, 1L);
+        (void)SSL_shutdown((SSL *)socket_state->tls_session);
+        SSL_free((SSL *)socket_state->tls_session);
+        socket_state->tls_session = NULL;
+    }
+    if (socket_state->tls_context != NULL) {
+        SSL_CTX_free((SSL_CTX *)socket_state->tls_context);
+        socket_state->tls_context = NULL;
+    }
+    if (socket_state->amissl_open) {
+        CloseAmiSSL();
+        socket_state->amissl_open = 0;
+        AmiSSLBase = NULL;
+        AmiSSLExtBase = NULL;
+    }
+    if (AmiSSLMasterBase != NULL) {
+        CloseLibrary(AmiSSLMasterBase);
+        AmiSSLMasterBase = NULL;
+    }
+    if (socket_state->descriptor >= 0L && SocketBase != NULL) CloseSocket(socket_state->descriptor);
+    socket_state->descriptor = -1L;
+    if (socket_state->library_open && SocketBase != NULL) CloseLibrary(SocketBase);
+    SocketBase = NULL;
+    socket_state->library_open = 0;
+}

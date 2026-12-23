@@ -1,0 +1,4 @@
+# The internal QA area (FS-UAE proofs, fixture servers, probes, notes) is
+# not part of the source release: git archive and scripts/make-source-package.sh
+# leave it out.
+/qa export-ignore

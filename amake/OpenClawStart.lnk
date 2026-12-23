@@ -1,0 +1,7 @@
+build/native/obj/openclaw_start.o
+build/native/obj/oc_launch_amiga.o
+build/native/obj/oc_update.o
+build/native/obj/oc_update_amiga.o
+build/native/obj/oc_buffer.o
+build/native/obj/oc_sha256.o
+build/native/obj/oc_install.o
