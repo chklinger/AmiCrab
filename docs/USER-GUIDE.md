@@ -22,11 +22,14 @@ guide and the credits from the About page.
 ## Installation
 
 Run the Commodore `Install` script from the package drawer (it uses
-`SYS:System/Installer` from your operating system). It asks where to
+the Commodore Installer of your operating system, found by Workbench as
+`SYS:System/Installer` or `C:Installer`). It asks where to
 install: AmiCrab gets its own drawer `AmiCrab` in the drawer you pick
 (proposed `SYS:Tools`, so `SYS:Tools/AmiCrab`); any volume works, also with
 spaces in names. Picking the drawer of an existing installation (up to
-0.9.21: `SYS:Tools/OpenClaw`) updates it in place. Without the Installer,
+0.9.21: `SYS:Tools/OpenClaw`) updates it in place. The installers give the
+drawer a drawer icon when it has none; an existing drawer icon, also your
+own, is kept. Without the Installer,
 open a Shell in the package drawer and enter `Execute Install-AmiCrab`
 (installs into `SYS:Tools/AmiCrab`) or
 `Execute Install-AmiCrab "Work:My Tools/AmiCrab"` (any drawer). The

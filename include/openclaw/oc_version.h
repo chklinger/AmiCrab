@@ -11,7 +11,7 @@
 #define OC_APP_TITLE "AmiCrab - an OpenClaw Companion for AmigaOS"
 /* Proof builds may override the version (-DOC_APP_VERSION=...). */
 #ifndef OC_APP_VERSION
-#define OC_APP_VERSION "0.9.24"
+#define OC_APP_VERSION "0.9.25"
 #endif
 #define OC_APP_DATE "23.12.2026"
 #define OC_APP_NAME_VERSION OC_APP_NAME " " OC_APP_VERSION

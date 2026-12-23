@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.25 - Installer found everywhere, drawer icon
+
+- **No fixed Installer drawer.** The `Install` icon's default tool was
+  `SYS:System/Installer`, where the AmigaOS 3.2 installation puts it;
+  systems that keep the Commodore Installer as `C:Installer` (earlier
+  releases and many updated systems) could not start it from Workbench.
+  The icon now names just `Installer`, which Workbench finds through its
+  command path (`C:` and `SYS:System` are both in the standard
+  Startup-Sequence path).
+- **Drawer icon.** `OpenClawStart SETUP`, run by both installers, gives the
+  installation drawer the system's default drawer icon when it has none, on
+  a fresh install and on an update, so the drawer is visible on Workbench
+  without "Show all files"; Workbench places it and an open parent window
+  shows it at once. An existing `<drawer>.info` (the user's own or one from
+  an earlier install) is never replaced. A volume root keeps its
+  `Disk.info`. The generated `Uninstall-AmiCrab` deletes the drawer icon
+  only when the drawer itself is gone; its finish step now runs with
+  `FailAt 21`. Programs' behaviour, chat, node and Gateway protocol are
+  unchanged.
+
 ## 0.9.24 - Licence files in every installation
 
 - **Licence texts installed.** The Commodore Installer (`Install`) and the

@@ -7,6 +7,9 @@
 
 #include <dos/datetime.h>
 #include <exec/memory.h>
+#include <proto/icon.h>
+#include <proto/wb.h>
+#include <workbench/workbench.h>
 
 #include "openclaw/oc_install.h"
 #include "openclaw/oc_launch_amiga.h"
@@ -33,7 +36,9 @@
  *     loaded from) and sets the protection bits of the package files there.
  *     Paths are quoted, so drawers with spaces work on any volume. EXEC sets
  *     the node trust mode in OpenClawNode.prefs (created when missing) and
- *     keeps every other line of that file.
+ *     keeps every other line of that file. (0.9.25) A drawer without an
+ *     icon of its own gets the system's default drawer icon, so Workbench
+ *     shows it; an existing icon is never replaced.
  */
 
 const char openclaw_start_version_tag[] = "\0$VER: OpenClawStart " OC_APP_VERSION " (" OC_APP_DATE ")";
@@ -295,6 +300,75 @@ static void protect_payload(const char *drawer)
             (void)SetProtection((CONST_STRPTR)path, FIBF_EXECUTE);
 }
 
+/* Opened only by SETUP for the drawer icon; never by the node's paths. */
+struct Library *IconBase = NULL;
+struct Library *WorkbenchBase = NULL;
+
+/* Tells a running Workbench that the drawer's icon is new, so an open
+ * window of the parent drawer shows it at once. */
+static void announce_icon(const char *drawer)
+{
+    BPTR lock;
+    BPTR parent;
+    WorkbenchBase = OpenLibrary("workbench.library", 39UL);
+    if (WorkbenchBase == NULL) return;
+    lock = Lock((CONST_STRPTR)drawer, SHARED_LOCK);
+    parent = lock != (BPTR)0 ? ParentDir(lock) : (BPTR)0;
+    if (lock != (BPTR)0) UnLock(lock);
+    if (parent != (BPTR)0) {
+        UpdateWorkbench(FilePart((CONST_STRPTR)drawer), parent, UPDATEWB_ObjectAdded);
+        UnLock(parent);
+    }
+    CloseLibrary(WorkbenchBase);
+    WorkbenchBase = NULL;
+}
+
+/*
+ * 0.9.25: the drawer AmiCrab lives in gets a real drawer icon when it has
+ * none (Workbench shows a drawer without one only with "Show all files").
+ * It is the system's default drawer icon (ENV:Sys/def_drawer.info when
+ * present), placed by Workbench. An existing <drawer>.info - the user's own
+ * or one from an earlier install - is never touched. A volume root has its
+ * Disk.info instead. A missing icon never fails the installation.
+ */
+static void ensure_drawer_icon(const char *drawer)
+{
+    char icon[OC_INSTALL_DRAWER_MAX + 8U];
+    struct DiskObject *object;
+    LONG saved_x;
+    LONG saved_y;
+    int ok;
+    if (!oc_install_drawer_icon_path(icon, sizeof(icon), drawer)) return;
+    if (path_exists(icon)) {
+        say("AmiCrab: drawer icon kept: ", icon);
+        return;
+    }
+    ok = 0;
+    IconBase = OpenLibrary("icon.library", 36UL);
+    if (IconBase != NULL) {
+        object = GetDefDiskObject(WBDRAWER);
+        if (object != NULL) {
+            saved_x = object->do_CurrentX;
+            saved_y = object->do_CurrentY;
+            object->do_CurrentX = (LONG)NO_ICON_POSITION;
+            object->do_CurrentY = (LONG)NO_ICON_POSITION;
+            ok = PutDiskObject((CONST_STRPTR)drawer, object) ? 1 : 0;
+            object->do_CurrentX = saved_x;
+            object->do_CurrentY = saved_y;
+            FreeDiskObject(object);
+        }
+        CloseLibrary(IconBase);
+        IconBase = NULL;
+    }
+    if (!ok) {
+        say("OpenClawStart: could not create the drawer icon ", icon);
+        return;
+    }
+    (void)SetProtection((CONST_STRPTR)icon, FIBF_EXECUTE);
+    announce_icon(drawer);
+    say("AmiCrab: drawer icon created: ", icon);
+}
+
 /* ASCII case-insensitive equality for the EXEC= keyword value. */
 static int same_word(const char *a, const char *b)
 {
@@ -407,6 +481,7 @@ static int setup_drawer(const char *requested, const char *exec)
         ok = apply_exec(drawer, same_word(exec, "TRUSTED"));
     if (!ok) return RETURN_ERROR;
     protect_payload(drawer);
+    ensure_drawer_icon(drawer);
     say("AmiCrab: drawer set up: ", drawer);
     for (i = 0U; i < (unsigned int)OC_INSTALL_SCRIPT_COUNT; i++) {
         char path[OC_INSTALL_DRAWER_MAX + 64U];

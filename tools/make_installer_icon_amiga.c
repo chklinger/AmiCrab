@@ -7,6 +7,8 @@
 
 #include "openclaw/oc_version.h"
 
+#define INSTALLER_DEFAULT_TOOL "Installer"
+
 struct Library *IconBase = NULL;
 
 int main(int argc, char **argv)
@@ -42,7 +44,11 @@ int main(int argc, char **argv)
     saved_stack = object->do_StackSize;
     saved_type = object->do_Type;
     object->do_Type = WBPROJECT;
-    object->do_DefaultTool = "SYS:System/Installer";
+    /* 0.9.25: no fixed place. AmigaOS 3.2 installs Installer as
+     * SYS:System/Installer, earlier releases and many updated systems keep
+     * it as C:Installer; Workbench finds the bare name through its command
+     * path (C: and SYS:System both are in the standard Startup-Sequence). */
+    object->do_DefaultTool = INSTALLER_DEFAULT_TOOL;
     object->do_ToolTypes = tooltypes;
     object->do_StackSize = 32768L;
     ok = PutDiskObject(argv[1], object);

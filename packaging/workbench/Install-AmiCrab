@@ -10,7 +10,8 @@
 ; Installing again into the same drawer updates it and keeps the identity,
 ; credentials and node preferences there. OpenClawStart SETUP then writes
 ; Start-OpenClawNode, Stop-OpenClawNode and Uninstall-AmiCrab for exactly
-; this drawer. The temporary assign AmiCrabInstall: is removed at the end.
+; this drawer and gives the drawer a drawer icon when it has none. The
+; temporary assign AmiCrabInstall: is removed at the end.
 FailAt 21
 
 If NOT EXISTS AmiCrab
@@ -158,7 +159,8 @@ EndIf
 Protect AmiCrabInstall:OpenClawNode.prefs RWD
 
 ; Protection bits of the package files, and Start-OpenClawNode,
-; Stop-OpenClawNode and Uninstall-AmiCrab for this drawer (quoted paths).
+; Stop-OpenClawNode and Uninstall-AmiCrab for this drawer (quoted paths), and
+; a drawer icon for the drawer when it has none (an existing one is kept).
 AmiCrabInstall:OpenClawStart SETUP DRAWER=AmiCrabInstall:
 If WARN
   Assign AmiCrabInstall: REMOVE

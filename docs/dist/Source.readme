@@ -20,6 +20,14 @@ Unpack the source drawer and read docs/BUILDING.md. On the build host,
 make test runs the portable tests; make amiga builds the 68k programs
 with vbcc, the AmigaOS 3.2 NDK and the AmiSSL 5.27 SDK.
 
+Changes in 0.9.25
+-----------------
+The Install icon no longer names a fixed place for Installer: Workbench
+finds it in SYS:System (AmigaOS 3.2) as well as in C: (earlier or
+updated systems). Both installers give the AmiCrab drawer a drawer icon
+when it has none, on a fresh install and on an update, so Workbench
+shows it; an existing drawer icon, also your own, is kept.
+
 Changes in 0.9.24
 -----------------
 Both installers now copy LICENSE and THIRD-PARTY-NOTICES.txt into the

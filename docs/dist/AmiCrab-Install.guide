@@ -36,7 +36,10 @@ Entpacke AmiCrab-@VERSION@-Workbench.lha vollständig. Öffne
 die entstandene Schublade und doppelklicke auf Install. Folge dem
 Installer und wähle den Ort: AmiCrab bekommt dort seine eigene Schublade
 AmiCrab (vorgeschlagen SYS:Tools, also SYS:Tools/AmiCrab). Jeder
-Datenträger geht, Leerzeichen im Namen sind erlaubt.
+Datenträger geht, Leerzeichen im Namen sind erlaubt. Die Schublade
+bekommt ein Schubladensymbol, wenn sie noch keines hat; ein vorhandenes,
+auch dein eigenes, bleibt. Der Installer darf in SYS:System oder in C:
+liegen.
 
 Kein Commodore Installer vorhanden? Öffne eine Shell, wechsle mit CD
 in die entpackte Workbench-Schublade und gib eines davon ein:

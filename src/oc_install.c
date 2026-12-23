@@ -125,6 +125,19 @@ int oc_install_drawer_is_root(const char *drawer)
     return length != 0U && drawer[length - 1U] == ':';
 }
 
+int oc_install_drawer_icon_path(char *out, size_t capacity, const char *drawer)
+{
+    size_t length;
+    if (out == NULL || capacity == 0U) return 0;
+    out[0] = '\0';
+    if (!oc_install_drawer_ok(drawer) || oc_install_drawer_is_root(drawer)) return 0;
+    length = strlen(drawer);
+    if (length + 5U >= capacity) return 0;
+    memcpy(out, drawer, length);
+    memcpy(out + length, ".info", 6U);
+    return 1;
+}
+
 const char *oc_install_script_name(oc_install_script script)
 {
     if ((unsigned int)script >= (unsigned int)OC_INSTALL_SCRIPT_COUNT) return NULL;
@@ -250,8 +263,9 @@ static void uninstall_script(text_out *out, const char *drawer, const char *vers
      * itself nor its drawer: a separate process does that once it ended. */
     put(out,
         "; Execute keeps this script open until it ends: a separate process\n"
-        "; deletes it, and the drawer when that is empty, two seconds later.\n"
-        "Echo >" OC_INSTALL_FINISH_SCRIPT " \"Wait 2\"\n"
+        "; deletes it, and the drawer with its icon when that is empty, two seconds\n; later.\n"
+        "Echo >" OC_INSTALL_FINISH_SCRIPT " \"FailAt 21\"\n"
+        "Echo >>" OC_INSTALL_FINISH_SCRIPT " \"Wait 2\"\n"
         "Echo >>" OC_INSTALL_FINISH_SCRIPT " \"Delete >NIL: *\"");
     {
         char path[OC_INSTALL_DRAWER_MAX + 64U];
@@ -263,9 +277,23 @@ static void uninstall_script(text_out *out, const char *drawer, const char *vers
     }
     put(out, "*\" FORCE QUIET\"\n");
     if (!oc_install_drawer_is_root(drawer)) {
+        char icon[OC_INSTALL_DRAWER_MAX + 8U];
         put(out, "Echo >>" OC_INSTALL_FINISH_SCRIPT " \"Delete >NIL: *\"");
         put(out, drawer);
         put(out, "*\" QUIET\"\n");
+        /* 0.9.25: the drawer icon goes only with the drawer itself; a drawer
+         * that keeps the user's files keeps its icon, whoever made it. */
+        if (!oc_install_drawer_icon_path(icon, sizeof(icon), drawer)) {
+            out->failed = 1;
+            return;
+        }
+        put(out, "Echo >>" OC_INSTALL_FINISH_SCRIPT " \"If NOT EXISTS *\"");
+        put(out, drawer);
+        put(out, "*\"\"\n");
+        put(out, "Echo >>" OC_INSTALL_FINISH_SCRIPT " \"  Delete >NIL: *\"");
+        put(out, icon);
+        put(out, "*\" FORCE QUIET\"\n");
+        put(out, "Echo >>" OC_INSTALL_FINISH_SCRIPT " \"EndIf\"\n");
     }
     put(out, "Run >NIL: Execute " OC_INSTALL_FINISH_SCRIPT "\n");
     put(out, "Echo \"AmiCrab was removed from ");

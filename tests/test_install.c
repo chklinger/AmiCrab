@@ -186,7 +186,10 @@ static void test_uninstall(const char *drawer, int root)
      * then the drawer (only when empty, never a volume root). */
     (void)oc_install_join(q, sizeof(q), drawer, "Uninstall-AmiCrab");
     snprintf(line, sizeof(line), "Echo >>T:AmiCrab-Uninstall-Finish \"Delete >NIL: *\"%s*\" FORCE QUIET\"\n", q);
-    expect_true(contains(text, "Echo >T:AmiCrab-Uninstall-Finish \"Wait 2\"\n"), "finish script starts with a pause");
+    /* 0.9.25: FailAt 21 first, so a drawer that is not empty (its Delete
+     * fails) still reaches the icon step. */
+    expect_true(contains(text, "Echo >T:AmiCrab-Uninstall-Finish \"FailAt 21\"\n"
+        "Echo >>T:AmiCrab-Uninstall-Finish \"Wait 2\"\n"), "finish script: FailAt 21, then a pause");
     expect_true(contains(text, line), "uninstaller removed by the finish process");
     expect_true(count(text, "Delete >NIL: \"") > 50U && !contains(text, "/Uninstall-AmiCrab\" FORCE QUIET\nAvail"),
         "everything else deleted directly");
@@ -196,9 +199,24 @@ static void test_uninstall(const char *drawer, int root)
     snprintf(line, sizeof(line), "Echo >>T:AmiCrab-Uninstall-Finish \"Delete >NIL: *\"%s*\" QUIET\"\n", drawer);
     if (root) {
         expect_true(!contains(text, line), "a volume root is never deleted");
+        expect_true(!contains(text, ".info*\" FORCE QUIET\"") && !contains(text, "Disk.info"),
+            "a volume root keeps its Disk.info");
     } else {
+        char icon_lines[3 * OC_INSTALL_DRAWER_MAX + 256U];
+        const char *drawer_delete;
         expect_true(contains(text, line) && !contains(text, " ALL"), "empty drawer removed, never with ALL");
         expect_true(contains(text, "deleted when nothing else is left in it."), "kept when not empty");
+        /* 0.9.25: the drawer icon only after the drawer itself is gone. */
+        drawer_delete = strstr(text, line);
+        snprintf(icon_lines, sizeof(icon_lines),
+            "Echo >>T:AmiCrab-Uninstall-Finish \"If NOT EXISTS *\"%s*\"\"\n"
+            "Echo >>T:AmiCrab-Uninstall-Finish \"  Delete >NIL: *\"%s.info*\" FORCE QUIET\"\n"
+            "Echo >>T:AmiCrab-Uninstall-Finish \"EndIf\"\n", drawer, drawer);
+        expect_true(contains(text, icon_lines), "drawer icon removed with the drawer");
+        expect_true(drawer_delete != NULL && strstr(text, icon_lines) > drawer_delete,
+            "drawer icon step after the drawer delete");
+        snprintf(line, sizeof(line), "Delete >NIL: \"%s.info\" FORCE QUIET\n", drawer);
+        expect_true(!contains(text, line), "drawer icon never deleted directly");
     }
     /* The help is AmiCrab.guide; the OpenClaw.guide of earlier versions
      * that an update in place left behind is removed as well (0.9.23). */
@@ -288,9 +306,34 @@ static void test_package_lists(void)
     expect_true(!listed(oc_install_data, "THIRD-PARTY-NOTICES.md"), "the package name is .txt");
 }
 
+/* 0.9.25: the drawer's own icon lies next to it in the parent. */
+static void test_drawer_icon_path(void)
+{
+    char out[OC_INSTALL_DRAWER_MAX + 8U];
+    char small[12];
+    char drawer[OC_INSTALL_DRAWER_MAX + 1U];
+    expect_true(oc_install_drawer_icon_path(out, sizeof(out), "SYS:Tools/AmiCrab") &&
+        strcmp(out, "SYS:Tools/AmiCrab.info") == 0, "drawer icon path");
+    expect_true(oc_install_drawer_icon_path(out, sizeof(out), "Work:My Tools/Ami Crab") &&
+        strcmp(out, "Work:My Tools/Ami Crab.info") == 0, "drawer icon path with spaces");
+    expect_true(oc_install_drawer_icon_path(out, sizeof(out), "Work:AmiCrab") &&
+        strcmp(out, "Work:AmiCrab.info") == 0, "drawer in a volume root");
+    expect_true(!oc_install_drawer_icon_path(out, sizeof(out), "Work:") && out[0] == '\0',
+        "a volume root has no drawer icon");
+    expect_true(!oc_install_drawer_icon_path(out, sizeof(out), "Tools/AmiCrab"), "relative refused");
+    expect_true(!oc_install_drawer_icon_path(out, sizeof(out), NULL), "NULL refused");
+    expect_true(!oc_install_drawer_icon_path(small, sizeof(small), "Work:AmiCrab"), "short buffer refused");
+    memset(drawer, 'x', sizeof(drawer));
+    memcpy(drawer, "Work:", 5U);
+    drawer[OC_INSTALL_DRAWER_MAX] = '\0';
+    expect_true(oc_install_drawer_icon_path(out, sizeof(out), drawer) &&
+        strlen(out) == OC_INSTALL_DRAWER_MAX + 5U, "longest drawer fits");
+}
+
 int main(void)
 {
     test_package_lists();
+    test_drawer_icon_path();
     test_set_exec();
     test_drawers();
     test_join();

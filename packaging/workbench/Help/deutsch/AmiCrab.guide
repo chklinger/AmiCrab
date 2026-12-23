@@ -51,7 +51,9 @@ Fehlerberichten zeigen.
 
 Entpacke das Workbench-Archiv vollständig, öffne die entstandene
 Schublade und doppelklicke auf Install. Es nutzt den Commodore
-Installer deines Systems (SYS:System/Installer).
+Installer deines Systems (SYS:System/Installer oder C:Installer; die
+Workbench findet beide). Die Schublade bekommt ein Schubladensymbol, wenn
+sie noch keines hat; ein vorhandenes, auch dein eigenes, bleibt.
 
 Der Installer fragt nach der Benutzerstufe (Novice, Average, Expert) und
 nach dem Installationsort. AmiCrab bekommt in der gewählten Schublade

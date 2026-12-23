@@ -46,6 +46,16 @@ int oc_install_drawer_ok(const char *drawer);
 /* 1 for a volume or assign root such as "Work:". */
 int oc_install_drawer_is_root(const char *drawer);
 
+/*
+ * 0.9.25: the drawer's own Workbench icon, DRAWER + ".info" next to the
+ * drawer in its parent ("Work:My Tools/AmiCrab" ->
+ * "Work:My Tools/AmiCrab.info"). OpenClawStart SETUP creates it as a
+ * drawer icon when it is missing and never replaces an existing one; the
+ * uninstaller deletes it only together with the drawer. Returns 0 for a
+ * volume root (its icon is the volume's Disk.info) or when it does not fit.
+ */
+int oc_install_drawer_icon_path(char *out, size_t capacity, const char *drawer);
+
 /* "Start-OpenClawNode", "Stop-OpenClawNode" or "Uninstall-AmiCrab". */
 const char *oc_install_script_name(oc_install_script script);
 

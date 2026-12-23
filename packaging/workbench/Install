@@ -8,7 +8,8 @@
 ; installation (it is updated in place) or is itself called AmiCrab. The chat program is AmiCrab with its own tool
 ; icon AmiCrab.info; the background node keeps its OpenClaw names. After
 ; copying, OpenClawStart SETUP writes the node scripts and the uninstaller
-; for exactly this drawer. Installing again into the same drawer updates it
+; for exactly this drawer. It also gives the drawer a drawer icon when it
+; has none (an existing icon, e.g. the user's own, is kept). Installing again into the same drawer updates it
 ; and keeps identity, credentials and node preferences.
 ; English by default; German when the Installer itself runs in German
 ; (@language "deutsch"). The script never changes the user's Locale
@@ -60,7 +61,7 @@
     (set msg-safe "SAFE - Freigaben wie bisher")
     (set msg-trusted "TRUSTED - Agent darf alles ohne Freigabe")
     (set msg-pretend "SIMULATION - es werden keine Änderungen vorgenommen.\n\n")
-    (set msg-plan "\n\nGeplant: laufenden OpenClaw-Node dieser Schublade stoppen, Programmdateien, Symbol, Anleitung, Lizenzen und Katalog kopieren, Start-/Stopp-/Deinstallationsskripte für diese Schublade erzeugen, Ausführungsmodus ")
+    (set msg-plan "\n\nGeplant: laufenden OpenClaw-Node dieser Schublade stoppen, Programmdateien, Symbol, Anleitung, Lizenzen und Katalog kopieren, Start-/Stopp-/Deinstallationsskripte für diese Schublade erzeugen, der Schublade ein Schubladensymbol geben, falls sie keines hat, Ausführungsmodus ")
     (set msg-keep ". Identität, Zugangsdaten und die Locale-Einstellungen werden nicht verändert.")
     (set msg-done "AmiCrab ist installiert in ")
     (set msg-done-node "\n\nNode starten: Execute ")
@@ -103,7 +104,7 @@
     (set msg-safe "SAFE - approvals as before")
     (set msg-trusted "TRUSTED - the agent may do everything without approval")
     (set msg-pretend "PRETEND - no changes are made.\n\n")
-    (set msg-plan "\n\nPlanned: stop this drawer's running OpenClaw node, copy programs, icon, guide, licenses and catalog, write the start, stop and uninstall scripts for this drawer, execution mode ")
+    (set msg-plan "\n\nPlanned: stop this drawer's running OpenClaw node, copy programs, icon, guide, licenses and catalog, write the start, stop and uninstall scripts for this drawer, give the drawer a drawer icon when it has none, execution mode ")
     (set msg-keep ". Identity, credentials and Locale settings are not changed.")
     (set msg-done "AmiCrab is installed in ")
     (set msg-done-node "\n\nStart the node: Execute ")

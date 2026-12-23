@@ -57,4 +57,6 @@ wipes temporary seed buffers.
 
 The package never contains an identity, a token, credentials or a Gateway
 address. It does not include the licensed Commodore Installer; the Install
-icon uses `SYS:System/Installer` of the installed operating system.
+icon names just `Installer`, which Workbench finds through its command path
+(`SYS:System/Installer` on AmigaOS 3.2, `C:Installer` on earlier or updated
+systems).

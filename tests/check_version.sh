@@ -216,6 +216,20 @@ for doc in LICENSE THIRD-PARTY-NOTICES.txt; do
     grep -Fq "\"\$PACKAGE_DIR/$doc\"" scripts/stage-workbench-package.sh
     grep -Fq "$doc" packaging/workbench/README.txt
 done
+# 0.9.25: the Install icon names Installer without a drawer (Workbench
+# finds SYS:System/Installer of AmigaOS 3.2 and C:Installer of earlier or
+# updated systems through its command path), and OpenClawStart SETUP gives
+# the drawer a drawer icon when it has none, never replacing one.
+grep -Fxq '#define INSTALLER_DEFAULT_TOOL "Installer"' tools/make_installer_icon_amiga.c
+grep -Fq 'object->do_DefaultTool = INSTALLER_DEFAULT_TOOL;' tools/make_installer_icon_amiga.c
+if grep -En '^[^/]*"[A-Za-z]*:[^"]*Installer"' tools/make_installer_icon_amiga.c; then
+    echo "the Install icon must not name a fixed Installer drawer" >&2
+    exit 1
+fi
+grep -Fq 'object = GetDefDiskObject(WBDRAWER);' src/openclaw_start.c
+grep -Fq 'if (path_exists(icon)) {' src/openclaw_start.c
+grep -Fq '    ensure_drawer_icon(drawer);' src/openclaw_start.c
+grep -Fq 'If NOT EXISTS *' src/oc_install.c
 if grep -En '^[^;]*(LOCALE:|ENVARC:Sys|ENV:Sys)' packaging/workbench/Install packaging/workbench/Install-AmiCrab \
         src/oc_install.c; then
     echo "installers must not touch the user's locale settings" >&2

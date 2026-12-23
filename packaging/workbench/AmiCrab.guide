@@ -51,7 +51,9 @@ reports.
 
 Unpack the Workbench archive completely, open the resulting drawer and
 double-click Install. It uses the Commodore Installer from your system
-(SYS:System/Installer).
+(SYS:System/Installer or C:Installer; Workbench finds either). The
+drawer gets a drawer icon when it has none; an existing one, also your
+own, is kept.
 
 The Installer asks for the user level (Novice, Average, Expert) and for
 where to install. AmiCrab gets its own drawer AmiCrab in the drawer you

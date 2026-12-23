@@ -16,6 +16,14 @@ Full help: double-click AmiCrab.guide or choose Project > About
 AmiCrab ... > Open guide ... in the chat window. A German guide is in
 Help/deutsch/AmiCrab.guide.
 
+Changes in 0.9.25
+-----------------
+The Install icon no longer names a fixed place for Installer: Workbench
+finds it in SYS:System (AmigaOS 3.2) as well as in C: (earlier or
+updated systems). Both installers give the AmiCrab drawer a drawer icon
+when it has none, on a fresh install and on an update, so Workbench
+shows it; an existing drawer icon, also your own, is kept.
+
 Changes in 0.9.24
 -----------------
 Both installers now copy LICENSE and THIRD-PARTY-NOTICES.txt into the
