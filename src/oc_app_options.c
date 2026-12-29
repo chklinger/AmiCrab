@@ -105,6 +105,10 @@ static const path_option path_options[] = {
     PATH_OPTION("UNREADLOG=", unread),
     PATH_OPTION("ACTIVITYLOG=", activity),
     PATH_OPTION("LINKLOG=", link),
+    PATH_OPTION("SHOTLOG=", shot),
+    PATH_OPTION("UPDATELOG=", update),
+    PATH_OPTION("COMPOSERLOG=", composer),
+    PATH_OPTION("TERMLOG=", terminal),
     PATH_OPTION("NODELOG=", node),
     PATH_OPTION("SCREENLOG=", screen),
     PATH_OPTION("LOCALELOG=", locale)
@@ -185,6 +189,8 @@ static int parse_start(oc_app_options *options, const char *argument)
         (void)oc_screen_mode_parse(argument + 11, &options->override_mode);
     } else if (strcmp(argument, "SCREENFAULT=WINDOW") == 0)
         options->screen_fault_window = 1;
+    else if (strcmp(argument, "SHOTFAULT=NOFREEZE") == 0)
+        options->shot_fault_nofreeze = 1;
     else
         return 0;
     return 1;
@@ -238,14 +244,108 @@ void oc_app_connection_from_settings(oc_chat_amiga_config *config,
     copy_text(config->session_key, sizeof(config->session_key), settings->session_key);
     config->history_limit = settings->history_limit;
     oc_app_device_name(config, settings);
-    /* Both files follow the slot, or neither does. */
+    /* Both files follow the profile's file slot (not its position, #5),
+     * or neither does. */
     if (base_credential_path != NULL && base_credential_path[0] != '\0' &&
-        oc_config_path_suffix(settings->active, suffix, sizeof(suffix)) == OC_CONFIG_OK) {
+        oc_config_path_suffix(profile->file_slot, suffix, sizeof(suffix)) == OC_CONFIG_OK) {
         (void)oc_app_slot_path(config->credential_path, sizeof(config->credential_path),
-            base_credential_path, settings->active);
+            base_credential_path, profile->file_slot);
         (void)oc_app_slot_path(config->token_path, sizeof(config->token_path),
-            base_token_path != NULL ? base_token_path : "", settings->active);
+            base_token_path != NULL ? base_token_path : "", profile->file_slot);
     }
+}
+
+/* The applied profile with this file slot (any position, active or not). */
+static const oc_config_profile *applied_slot_profile(const oc_app_config *applied,
+    unsigned int slot)
+{
+    unsigned int i;
+    for (i = 0U; i < applied->profile_count && i < OC_CONFIG_PROFILES_MAX; i++)
+        if (applied->profiles[i].file_slot == slot) return &applied->profiles[i];
+    return NULL;
+}
+
+/* Host, port, transport and pin: what the slot's pairing was made for. */
+static int same_binding(const oc_config_profile *a, const oc_config_profile *b)
+{
+    return strcmp(a->host, b->host) == 0 && a->port == b->port &&
+        (a->tls != 0) == (b->tls != 0) &&
+        strcmp(a->tls_fingerprint, b->tls_fingerprint) == 0;
+}
+
+void oc_app_connection_adopt(oc_chat_amiga_config *config,
+    const oc_app_config *settings, const char *base_credential_path,
+    const char *base_token_path)
+{
+    const oc_config_profile *profile;
+    char kept[sizeof(config->gateway_id)];
+    int keep;
+    if (config == NULL || settings == NULL) return;
+    profile = &settings->profiles[settings->active];
+    /* An unconfigured profile changes no address: the id stays anyway. */
+    keep = config->gateway_id[0] != '\0' && profile->host[0] != '\0' &&
+        strcmp(profile->host, config->host) == 0 && profile->port == config->port &&
+        (profile->tls != 0) == (config->secure != 0) &&
+        strcmp(profile->tls_fingerprint, config->tls_fingerprint) == 0;
+    copy_text(kept, sizeof(kept), config->gateway_id);
+    oc_app_connection_from_settings(config, settings, base_credential_path, base_token_path);
+    if (keep) copy_text(config->gateway_id, sizeof(config->gateway_id), kept);
+}
+
+int oc_app_repair_target(oc_chat_amiga_config *target, const oc_chat_amiga_config *applied,
+    const oc_app_config *applied_settings, const oc_app_config *edited,
+    const char *base_credential_path, const char *base_token_path)
+{
+    const oc_config_profile *profile;
+    const oc_config_profile *before;
+    char suffix[8];
+    unsigned int slot;
+    if (target == NULL || applied == NULL || applied_settings == NULL || edited == NULL ||
+        edited->active >= edited->profile_count || edited->active >= OC_CONFIG_PROFILES_MAX)
+        return 0;
+    profile = &edited->profiles[edited->active];
+    slot = profile->file_slot;
+    /* No address (yet), or no valid file slot. */
+    if (profile->host[0] == '\0' || slot >= OC_CONFIG_PROFILES_MAX ||
+        oc_config_path_suffix(slot, suffix, sizeof(suffix)) != OC_CONFIG_OK)
+        return 0;
+    /* Its files still belong to a Gateway removed in this edit. */
+    if ((edited->retired_files & (1U << slot)) != 0U) return 0;
+    /* The slot's files were paired with the applied settings: the edited
+     * profile must name the same connection, or Use comes first. */
+    before = applied_slot_profile(applied_settings, slot);
+    if (before == NULL || !same_binding(before, profile)) return 0;
+    /* Without base paths the files are the applied connection's own; they
+     * are this slot's only when it is the applied active one. */
+    if (base_credential_path == NULL || base_credential_path[0] == '\0') {
+        if (applied_settings->active >= applied_settings->profile_count ||
+            applied_settings->profiles[applied_settings->active].file_slot != slot)
+            return 0;
+    }
+    if (target != applied) *target = *applied;
+    /* As Use applies it: a gateway id of the same address stays. */
+    oc_app_connection_adopt(target, edited, base_credential_path, base_token_path);
+    return 1;
+}
+
+int oc_app_repair_click(oc_app_repair_confirm *confirm, unsigned long now_seconds)
+{
+    if (confirm == NULL) return 0;
+    if (confirm->armed && now_seconds >= confirm->since &&
+        now_seconds - confirm->since <= OC_APP_REPAIR_CONFIRM_SECONDS) {
+        oc_app_repair_disarm(confirm);
+        return 1;
+    }
+    confirm->armed = 1;
+    confirm->since = now_seconds;
+    return 0;
+}
+
+void oc_app_repair_disarm(oc_app_repair_confirm *confirm)
+{
+    if (confirm == NULL) return;
+    confirm->armed = 0;
+    confirm->since = 0UL;
 }
 
 void oc_app_settings_seed(oc_app_config *settings, const oc_chat_amiga_config *config)

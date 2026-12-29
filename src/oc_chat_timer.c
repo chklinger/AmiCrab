@@ -124,3 +124,14 @@ int oc_chat_test_limit_end(oc_chat_test_limit *limit)
     limit->timed_out = 0;
     return timed_out;
 }
+
+int oc_chat_timer_sooner(unsigned long due, unsigned long now, unsigned long ticks)
+{
+    return (long)((now + ticks) - due) < 0L;
+}
+
+unsigned long oc_chat_timer_left(unsigned long at, unsigned long now)
+{
+    if (at == 0UL || (long)(at - now) <= 0L) return 0UL;
+    return at - now;
+}

@@ -4,6 +4,7 @@
 #include <proto/dos.h>
 
 #include "openclaw/oc_app_proof_amiga.h"
+#include "openclaw/oc_version.h"
 
 static void copy_text(char *output, size_t capacity, const char *input)
 {
@@ -32,6 +33,86 @@ void oc_app_proof_amiga_close(oc_app_proof_amiga *proof)
         oc_chat_amiga_files_release();
     }
     proof->sidebar_log = NULL;
+    if (proof->composer_log != NULL) {
+        oc_chat_amiga_files_obtain();
+        fclose(proof->composer_log);
+        oc_chat_amiga_files_release();
+    }
+    proof->composer_log = NULL;
+}
+
+static unsigned long trace_tick(void)
+{
+    struct DateStamp now;
+    DateStamp(&now);
+    return ((unsigned long)now.ds_Days * 1440UL + (unsigned long)now.ds_Minute) * 3000UL +
+        (unsigned long)now.ds_Tick;
+}
+
+int oc_app_proof_amiga_wants_composer_trace(const oc_app_proof_amiga *proof)
+{
+    return proof->paths != NULL && proof->paths->composer[0] != '\0' && !proof->composer_log_failed;
+}
+
+/* The trace file, opened at the first record; a file that cannot be
+ * opened turns the trace off instead of being retried on every key. */
+static FILE *composer_trace_file(oc_app_proof_amiga *proof)
+{
+    if (proof->composer_log == NULL && !proof->composer_log_failed) {
+        proof->composer_log = fopen(proof->paths->composer, "wb");
+        if (proof->composer_log == NULL) proof->composer_log_failed = 1;
+    }
+    return proof->composer_log;
+}
+
+void oc_app_proof_amiga_composer_trace_start(oc_app_proof_amiga *proof, unsigned int gadget_version,
+    unsigned int gadget_revision, unsigned int font_height, long box_width, long box_height)
+{
+    FILE *file;
+    if (!oc_app_proof_amiga_wants_composer_trace(proof)) return;
+    oc_chat_amiga_files_obtain();
+    file = composer_trace_file(proof);
+    if (file != NULL) {
+        oc_app_proof_composer_trace_start(file, trace_tick(), OC_APP_VERSION, gadget_version,
+            gadget_revision, font_height, box_width, box_height);
+        fflush(file);
+    }
+    oc_chat_amiga_files_release();
+}
+
+void oc_app_proof_amiga_composer_trace(oc_app_proof_amiga *proof, const char *event,
+    const unsigned long view[5], unsigned int present)
+{
+    FILE *file;
+    unsigned int i;
+    if (!oc_app_proof_amiga_wants_composer_trace(proof)) return;
+    if (strcmp(event, "look") == 0 && proof->composer_traced_valid &&
+            memcmp(view, proof->composer_traced, sizeof(proof->composer_traced)) == 0)
+        return;
+    for (i = 0U; i < 5U; i++)
+        if ((present & (1U << i)) != 0U) proof->composer_traced[i] = view[i];
+    if (present == OC_APP_TRACE_ALL) proof->composer_traced_valid = 1;
+    oc_chat_amiga_files_obtain();
+    file = composer_trace_file(proof);
+    if (file != NULL) {
+        oc_app_proof_composer_trace(file, trace_tick(), event, view, present);
+        fflush(file);
+    }
+    oc_chat_amiga_files_release();
+}
+
+void oc_app_proof_amiga_composer_trace_point(oc_app_proof_amiga *proof, const char *event,
+    long x, long y)
+{
+    FILE *file;
+    if (!oc_app_proof_amiga_wants_composer_trace(proof)) return;
+    oc_chat_amiga_files_obtain();
+    file = composer_trace_file(proof);
+    if (file != NULL) {
+        oc_app_proof_composer_trace_point(file, trace_tick(), event, x, y);
+        fflush(file);
+    }
+    oc_chat_amiga_files_release();
 }
 
 /*
@@ -68,12 +149,14 @@ void oc_app_proof_amiga_view(oc_app_proof_amiga *proof, const oc_app_view_report
     char geometry[OC_APP_PATH_CAPACITY + 8U];
     char temporary[OC_APP_PATH_CAPACITY + 8U];
     if (!oc_app_proof_amiga_wants_view(proof)) return;
+    if (strcmp(reason, "history") == 0) proof->history_views++;
     with_suffix(geometry, OC_APP_PATH_CAPACITY + 4U, proof->paths->scroll, ".geo");
     with_suffix(temporary, OC_APP_PATH_CAPACITY + 4U, proof->paths->scroll, ".tmp");
     oc_chat_amiga_files_obtain();
     marker = fopen(temporary, "wb");
     if (marker != NULL) {
         oc_app_proof_view_geometry(marker, report);
+        fprintf(marker, "historyviews %lu\n", proof->history_views);
         fclose(marker);
         replace_file(temporary, geometry);
     }
@@ -81,6 +164,7 @@ void oc_app_proof_amiga_view(oc_app_proof_amiga *proof, const oc_app_view_report
     if (proof->scroll_log != NULL) {
         oc_app_proof_view_line(proof->scroll_log, reason, report->first, report->total,
             report->visible, report->follow);
+        oc_app_proof_view_top(proof->scroll_log, report);
         fflush(proof->scroll_log);
     }
     oc_chat_amiga_files_release();
@@ -262,6 +346,61 @@ void oc_app_proof_amiga_link(oc_app_proof_amiga *proof, const char *what, unsign
     marker = open_marker(proof->paths->link, "ab");
     if (marker != NULL) {
         oc_app_proof_link(marker, what, value, &counts);
+        fclose(marker);
+    }
+    oc_chat_amiga_files_release();
+}
+
+void oc_app_proof_amiga_shot(oc_app_proof_amiga *proof, const char *line)
+{
+    FILE *marker;
+    unsigned int attempt;
+    if (proof->paths->shot[0] == '\0') return;
+    oc_chat_amiga_files_obtain();
+    /* A proof tool polls this file; while it has it open the append is
+     * refused. A line must not get lost for that. */
+    marker = NULL;
+    for (attempt = 0U; marker == NULL && attempt < 10U; attempt++) {
+        if (attempt != 0U) Delay(3L);
+        marker = open_marker(proof->paths->shot, "ab");
+    }
+    if (marker != NULL) {
+        fputs(line, marker);
+        fputc('\n', marker);
+        fclose(marker);
+    }
+    oc_chat_amiga_files_release();
+}
+
+void oc_app_proof_amiga_shot_geometry(oc_app_proof_amiga *proof, const char *text)
+{
+    FILE *marker;
+    char geometry[OC_APP_PATH_CAPACITY + 8U];
+    char temporary[OC_APP_PATH_CAPACITY + 8U];
+    if (proof->paths->shot[0] == '\0' || text == NULL) return;
+    with_suffix(geometry, OC_APP_PATH_CAPACITY + 4U, proof->paths->shot, ".geo");
+    with_suffix(temporary, OC_APP_PATH_CAPACITY + 4U, proof->paths->shot, ".gtm");
+    oc_chat_amiga_files_obtain();
+    marker = fopen(temporary, "wb");
+    if (marker != NULL) {
+        fputs(text, marker);
+        fclose(marker);
+        replace_file(temporary, geometry);
+    }
+    oc_chat_amiga_files_release();
+}
+
+void oc_app_proof_amiga_shot_text(oc_app_proof_amiga *proof, const char *shown)
+{
+    char path[OC_APP_PATH_CAPACITY + 8];
+    FILE *marker;
+    if (proof->paths->shot[0] == '\0' || shown == NULL) return;
+    strcpy(path, proof->paths->shot);
+    strcat(path, ".text");
+    oc_chat_amiga_files_obtain();
+    marker = fopen(path, "wb");
+    if (marker != NULL) {
+        fputs(shown, marker);
         fclose(marker);
     }
     oc_chat_amiga_files_release();

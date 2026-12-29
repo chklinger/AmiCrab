@@ -16,6 +16,292 @@ Full help: double-click AmiCrab.guide or choose Project > About
 AmiCrab ... > Open guide ... in the chat window. A German guide is in
 Help/deutsch/AmiCrab.guide.
 
+In either guide, choose a chapter from the contents:
+  4c Resizing the window areas
+  4d Attachments and drag & drop
+  4e Screenshots
+  4f The Gateway terminal
+
+Changes in 1.0.25
+-----------------
+Both guides, English and German, now have their own chapters for
+sending and unsent messages, the chat list, resizing the window areas,
+attachments and drag & drop, screenshots, the Gateway terminal,
+Settings, menus and keyboard shortcuts, and the update from 0.9.25 by
+hand. The readmes state the SAFE rules and the Cancel behaviour
+correctly. The programs are unchanged apart from their version.
+
+Changes in 1.0.24
+-----------------
+A further message in the same chat now goes out at once, also while the
+previous reply is still running; messages are still written one at a
+time and in order, and one whose delivery is unclear is never sent
+again. Cancel only stops the running reply or send; the new Edit >
+Unsent message to input puts an unsent message back into an empty input.
+Messages the Gateway has not confirmed survive quitting AmiCrab: they
+are kept with their attachments in T: and come back at the next start
+in the same profile and chat. They are sent only when you press Send,
+and one shown as "You (not confirmed)" is never sent again. The chat
+list reaches more main chats: after a start it loads as many pages as
+you used last time on that Gateway, or one more while the first page
+holds fewer than 16 main chats, at most 256 rows; a full list says so.
+The setting is now called "Messages per history page". The Settings
+window fits NTSC 640x200 (there the screenshot hotkeys are on the page
+Display). Uninstall-AmiCrab also removes AmiCrab's own leftovers of an
+interrupted write or update. Fixed: after a lost connection, a released
+reply could block later ones until AmiCrab was restarted; the node
+keeps all its start arguments after an update (or refuses an update it
+could not restart); picture downloads and the node LED keep time when
+the Amiga's tick counter wraps (30.12.2026).
+
+Changes in 1.0.23
+-----------------
+The update watchdog recognises its own AmiCrab on AmigaOS 3.2 too and
+still never touches a foreign process. Save, Use and Cancel stay
+visible on PAL screens with tall fonts. Archiving refuses a chat that
+changed while the question was open ("Not archived: the chat list
+changed meanwhile; try again") and never retries by itself. A chat
+keeps its hourglass while the Gateway still counts another job of it as
+running; activity whose run is not known shows an outline hourglass.
+
+Changes in 1.0.22
+-----------------
+A stabilisation release. Node commands (system.run) run under a time
+limit (the request's, otherwise 120 s), the node stays reachable
+meanwhile, and a command in a working directory is supported. SAFE asks
+more often: without an approval only C:Version without arguments and
+C:List without TO run; in SAFE, writing, renaming and deleting in
+system locations, on the node's own programs and app.update are
+refused; in both modes the node keeps its own identity, token,
+credential and prefs files to itself. A failed Save leaves the saved
+settings as they were and says what was not saved. Questions (archive,
+ScreenMode) no longer hold the chat, and a context menu closes after
+30 s. Pairings are bound to their Gateway and transport; a pending
+token goes only to its own Gateway. The token field shows only "*",
+and Re-pair needs a second click within 10 s. Every window label has
+its own keyboard shortcut. Online update, shutdown, terminal and
+screenshots are more robust (HAM and Extra Half-Brite in their real
+colours; longer limits for slow TLS handshakes).
+
+Changes in 1.0.20
+-----------------
+The defaults for new terminal windows now have their own page in
+Project / Settings: Terminal (scrollback 256, 1000, 5000 or 10000 lines;
+Workbench colours, a light or a dark background), with Save, Use and
+Cancel like every other page. New terminal windows start with them; open
+windows keep their own. The Settings menu of a terminal window now
+changes only that window and never the defaults; its new Restore
+defaults item gives the window the current defaults. Use holds until
+the Amiga starts again; quitting AmiCrab no longer saves it for good.
+
+Changes in 1.0.19
+-----------------
+The terminal's scrollback is no longer cut at 256 lines: choose 256, 1000
+(the default), 5000 or 10000 lines in the new Settings menu of any
+terminal window. Long output such as `openclaw status` stays complete
+from its first line, and new output no longer moves what you are reading.
+The scrollback takes memory only as lines arrive and never the last
+512 KiB of the Amiga; short of memory it keeps fewer lines. Text is now
+always readable on its background (cyan or white on the grey Workbench
+before), and Settings > Colours offers Workbench colours, a light or a
+dark background. The choices apply to all terminal windows and are kept.
+
+Changes in 1.0.18
+-----------------
+The Gateway terminal now opens on a Gateway with several agents. Each
+terminal window belongs to the agent of the chat it was opened from (its
+shell starts in that agent's workspace), so windows of different agents
+can run side by side. Before, such a Gateway refused with "Multiple agents
+are configured, but this operation has no explicit owner", or it gave the
+window its default agent. A chat without an agent of its own leaves the
+choice to the Gateway, and a refusal says in plain words what to do.
+
+Changes in 1.0.17
+-----------------
+A Gateway terminal: the new icon at the end of the attachment row (or
+Project > Gateway terminal ..., Right-Amiga T) opens a resizable window
+with a shell on the Gateway host, the Gateway's own terminal. Up to four
+windows, each with its own session; VT100/xterm colours on the screen's
+pens, UTF-8, scrollback, Ctrl keys, cursor and function keys, copy and
+paste through the clipboard. It uses the chat's connection and needs no
+login; the first time the Gateway owner approves administrator access for
+this Amiga (the window shows the command). The chat keeps read and write
+access only.
+
+Changes in 1.0.16
+-----------------
+Long replies stay at their first line once it reaches the top of the
+window. Progress messages and the final refresh no longer scroll the
+view back and forth. Click the down arrow to jump to the latest text.
+
+Larger icons on wide rectangular buttons: the camera (Screenshot), the
+pages (File...) and the trash can (Remove) are drawn anew at 30 x 12
+pixels in the four Workbench colours, with their pressed look, and the
+buttons are wider and easier to hit. On a 640x256 PAL screen the window
+keeps all its transcript lines; on RTG and interlace screens the icons
+are drawn taller so they keep their shape. Hover hints, attachments,
+Right-Amiga O and the hotkeys work as before.
+Versions are now Major.Minor.Build. The builds 0.9.26 to 0.9.40 belong to
+the 1.0 cycle as 1.0.1 to 1.0.15 (their packages keep their names); the
+online update sees every 1.0 build as newer than any 0.9.x.
+
+Changes in 0.9.40
+-----------------
+A simpler screenshot requester: only its controls, then Capture (one
+picture, nothing saved), Save (the defaults, no picture) and Cancel; what
+they do is in the AmigaGuide. "Show hotkeys ..." lists the three
+screenshot keys as they are set and whether each works (own key, switched
+off, invalid, the same key twice, off in Exchange). The attachment row
+shows classic Workbench icons instead of words: a camera (Screenshot),
+two pages (File...) and, beside the attachments, a trash can (Remove),
+ghosted while there is nothing to remove. Each has its pressed look;
+resting the pointer on one explains it in the status line, and the
+status comes back when the pointer leaves.
+
+Changes in 0.9.39
+-----------------
+Signed releases: this version carries the AmiCrab release key, so it
+offers online updates that are signed with it (and refuses everything
+else, as before). The update window is clearer: three plain lines with
+the new and the installed version, size, date and source, then all
+release notes in one scrollable field, then Update, Later or Ignore; it
+fits a 640x256 screen. A successful update shows only the new version.
+
+Changes in 0.9.38
+-----------------
+Online update: AmiCrab can look for a new version itself, at its start
+(daily by default; or at every start, weekly, only from the menu) or with
+Project > Check for updates ... (Right-Amiga U). Sources: the GitHub
+releases (default), a web server in your network, or any drawer such as a
+mounted NAS share (Project > Update options ...). A new version is shown
+with its size and notes: Update downloads and installs it, Later, or
+Ignore. Every update is signed; AmiCrab checks the signature, the
+archive's SHA-256 and every file before it replaces anything, needs LhA,
+keeps your icon, settings and pairing, keeps the old files as *.bak and
+undoes the update by itself if the new version does not start. This
+version contains no release key yet: until one exists it says so and asks
+no source. Neither the Gateway nor the node is needed for an update.
+
+Changes in 0.9.37
+-----------------
+Screenshot defaults without a picture: the Screenshot requester now has
+Capture (one picture with what it shows, nothing saved), Apply (saves it
+as the defaults, takes no picture) and Cancel (changes nothing). Apply
+rewrites only the three screenshot lines of the settings; everything
+else, the pane layout and the unsent text stay. Project > Screenshot
+options ... (Right-Amiga O) opens it at any time, also with four
+attachments (Capture is off then, Apply works). Three global hotkeys,
+always at once and whatever the defaults say: Ctrl Alt S a rectangle,
+Ctrl Alt F the whole screen, Ctrl Alt W the active window. A key set for
+the one hotkey up to 0.9.36 stays the rectangle's; each key can be
+changed or switched off on its own in Settings > Chat.
+
+Changes in 0.9.36
+-----------------
+The file requester stays in reach: when it is hidden behind the chat
+window, File... shows it again (AmiCrab moves its window back, never a
+second requester), and quitting while it is open no longer freezes the
+window: AmiCrab quits once the requester is closed. It opens larger, sized
+for the screen and fully on it, and keeps the size you give it until
+AmiCrab quits. Title and status line mention Shift-click for several files.
+
+Changes in 0.9.35
+-----------------
+Files in the message: drag icons from a Workbench drawer onto the chat
+window, or press File... beside Screenshot and choose one or several
+(Shift-click). Up to four attachments per message (files and screenshots
+mixed), each file up to 4 MiB; drawers, empty and larger files are
+refused with their own message, naming the file only. Nothing is sent
+until you press Send; then text and attachments go as one message.
+
+Changes in 0.9.34
+-----------------
+Long messages in the composer: after Return and Backspace in the last
+shown line of a scrolled message the caret could stand a line below its
+text, clicks and typing went into another line and Up or Down jumped
+elsewhere (seen with texteditor.gadget 47.69). Lines shown, caret and
+typing agree again. New for bug reports: AmiCrab COMPOSERLOG=RAM:file
+records the composer's cursor and scroll numbers, never the text.
+
+Changes in 0.9.33
+-----------------
+A fifth screenshot (hotkey or Screenshot button with four pictures in the
+message) is now answered by a short note on the screen in front, "Max. 4
+screenshots: remove one or send", also while AmiCrab is iconified. It
+takes no input and is never part of a picture; nothing is captured and
+the draft stays as it was.
+
+Changes in 0.9.32
+-----------------
+Up to four screenshots per message: each new picture is appended to the
+draft instead of replacing it. Small previews side by side below the
+composer, in the order they will be sent; click one and Remove takes out
+just that picture. A fifth picture, or one without memory left, is
+refused with a message and the draft stays as it was. Send transmits text
+and all pictures together in one message; the transcript shows every
+picture in order, also after the reply and after a restart.
+
+Changes in 0.9.31
+-----------------
+Fixed: a screenshot's preview in the chat disappeared as soon as the
+assistant answered. Previews now stay, matched to exactly the message they
+were sent with.
+History pictures (after a restart, from another Amiga or a PC upload) are
+loaded from the Gateway when they come into view: PNG and JPEG, at most
+1 MiB, through the Gateway's own authenticated media route.
+
+Changes in 0.9.30
+-----------------
+Screenshots in the chat: a message sent with a screenshot shows the small
+preview of the review below its [Screenshot] line, also for a picture sent
+without text, for several screenshots in a row and after the history has
+been loaded again. It scrolls and redraws with the text, on the chipset
+and on RTG screens. Previews live in memory only (at most eight); nothing
+more is written to disk or sent. A history message with pictures but no
+text is now shown too, as [Image].
+
+Changes in 0.9.29
+-----------------
+Screenshots answer at once. Ctrl Alt S and the Screenshot button now show
+a small notice ("Screenshot taken - preview follows") on the screen as soon
+as the picture is safe, also while AmiCrab is hidden or iconified; the
+notice is never part of the picture and does not take the input away from
+the program in front. For a rectangle or a window, a hint ("Drag an area
+Esc: Cancel") and a crosshair pointer appear before the first click and
+leave nothing behind.
+
+Changes in 0.9.28
+-----------------
+Screenshots: on fast Amigas (for example with a PiStorm and Picasso96) the
+review window opened behind the chat window, so Ctrl Alt S seemed to do
+nothing and a dragged rectangle had no review. The review now always opens
+in front. If AmiCrab's window cannot come back after "Hide AmiCrab", it is
+iconified instead of disappearing, and a screenshot that does not finish
+is given up after 45 seconds with a message in the chat.
+
+Changes in 0.9.27
+-----------------
+Screenshots for the chat. The new Screenshot button below the message
+field takes a picture of the whole screen, one window or a rectangle,
+optionally after a delay and with AmiCrab out of the way. The global
+hotkey Ctrl Alt S (Settings > Chat; AmiCrab is a Commodity now) does the
+same from anywhere, also while AmiCrab is iconified: the picture is taken
+first, then AmiCrab comes to the front. Every picture is shown for review:
+Attach puts it into the message you are writing, Discard drops it. Nothing
+is sent until you press Send; Remove takes an attached picture away again.
+Pictures are kept in memory only and never written to disk.
+
+Changes in 0.9.26
+-----------------
+Deleting a blank line with Backspace after two Returns in a wrapped
+message no longer leaves the cursor one line below the text.
+
+The chat window reconnects by itself after the TCP/IP stack was shut down
+and started again (for example by WHDLoad's NetShutdown/NetStartup), like
+the node already did; before, sending failed until AmiCrab was restarted.
+A message whose delivery was unclear when the network went away is still
+never sent again.
+
 Changes in 0.9.25
 -----------------
 The Install icon no longer names a fixed place for Installer: Workbench
@@ -64,6 +350,8 @@ and author credits.
 If a message cannot be sent, Cancel brings it back to an empty input
 field. If you have already started another draft, the message stays
 on hold and your draft stays intact. Nothing is sent automatically.
+(Since 1.0.24 Cancel only stops; Edit > Unsent message to input brings
+an unsent message back into an empty input.)
 
 Incoming replies no longer wait for the sidebar menu to close.
 The menu closes automatically when a reply arrives.
@@ -144,9 +432,12 @@ ENV: only (Use).
 Node trust mode
 ---------------
 OpenClawNode.prefs holds EXEC=SAFE (default) or EXEC=TRUSTED.
-SAFE: Shell commands other than a short read-only list need approval on
-the Gateway; fs.rename, fs.delete, overwriting and app.update need
-"approved":true. TRUSTED: every agent with access to this node may run
+SAFE: Shell commands other than C:Version without arguments and C:List
+without TO need approval on the Gateway; fs.rename, fs.delete and
+overwriting need "approved":true; writing, renaming and deleting in
+system locations (C:, S:, LIBS:, ENVARC: ...), on the node's own
+programs and app.update are refused. In both modes the node keeps its
+own identity, token, credential and prefs files to itself. TRUSTED: every agent with access to this node may run
 every command and change files without approval. Change it in the
 Installer (Average/Expert), in Settings > Amiga, or by editing the file;
 it applies after the node restarts. Every command is logged in

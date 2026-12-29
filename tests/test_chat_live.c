@@ -287,12 +287,120 @@ static void test_limit_state(void)
     CHECK(oc_chat_test_limit_armed(&limit) && oc_chat_test_limit_end(&limit) == 0);
 }
 
+/*
+ * #28: the window's one request fires at the earliest wish. A model of the
+ * main loop with the real rules (oc_chat_timer_sooner, _left): one request
+ * (pending, due), arm as oc_chat_timer_amiga_arm does, and at every wakeup
+ * the picture pump wishes the rest of its wait again (gate 8).
+ */
+typedef struct sim_timer {
+    int pending;
+    unsigned long due;
+    unsigned int sent;
+} sim_timer;
+
+static void sim_arm(sim_timer *timer, unsigned long now, unsigned long ticks)
+{
+    if (timer->pending && !oc_chat_timer_sooner(timer->due, now, ticks)) return;
+    timer->pending = 1;
+    timer->due = now + ticks;
+    timer->sent++;
+}
+
+/* The pump's look at a wakeup: 1 when the picture may start now. */
+static int sim_pump(sim_timer *timer, unsigned long *resume, unsigned long now)
+{
+    unsigned long left;
+    left = oc_chat_timer_left(*resume, now);
+    if (left != 0UL) {
+        sim_arm(timer, now, left);
+        return 0;
+    }
+    *resume = 0UL;
+    return 1;
+}
+
+static void test_earliest_wish(void)
+{
+    sim_timer timer;
+    unsigned long now;
+    unsigned long resume;
+    unsigned long started_at;
+    unsigned int wakeups;
+    /* Rules: sooner only when strictly earlier; the clock may wrap. */
+    CHECK(oc_chat_timer_sooner(100UL, 0UL, 99UL));
+    CHECK(!oc_chat_timer_sooner(100UL, 0UL, 100UL));
+    CHECK(!oc_chat_timer_sooner(100UL, 0UL, 1500UL));
+    CHECK(oc_chat_timer_sooner(5UL, 0UL - 16UL, 4UL));
+    CHECK(!oc_chat_timer_sooner(5UL, 0UL - 16UL, 0x30UL));
+    CHECK(oc_chat_timer_left(0UL, 123UL) == 0UL);
+    CHECK(oc_chat_timer_left(100UL, 100UL) == 0UL);
+    CHECK(oc_chat_timer_left(100UL, 150UL) == 0UL);
+    CHECK(oc_chat_timer_left(1600UL, 100UL) == 1500UL);
+    CHECK(oc_chat_timer_left(10UL, 0UL - 16UL) == 26UL);
+    /* A 5 s poll is pending when a picture's 30 s wait starts: the poll
+     * stays (no 30 s delay for it). Wakeups at 250, then a live delta
+     * wishes 15 ticks at 400 (it used to cancel), a cue wishes 10 at 900:
+     * each fires on time and the pump re-wishes its rest every time, so
+     * the picture starts exactly when its wait ends. */
+    memset(&timer, 0, sizeof(timer));
+    now = 0UL;
+    sim_arm(&timer, now, OC_CHAT_TIMER_POLL_TICKS);
+    resume = now + 30UL * 50UL;
+    sim_arm(&timer, now, 30UL * 50UL);
+    CHECK(timer.due == OC_CHAT_TIMER_POLL_TICKS);
+    started_at = 0UL;
+    wakeups = 0U;
+    while (started_at == 0UL && wakeups < 50U) {
+        unsigned long next;
+        next = timer.due;
+        /* Events between wakeups wish their own times. */
+        if (now < 400UL && next > 400UL) {
+            now = 400UL;
+            sim_arm(&timer, now, OC_LIVE_INTERVAL_TICKS);
+            CHECK(timer.due == 400UL + OC_LIVE_INTERVAL_TICKS);
+            continue;
+        }
+        if (now < 900UL && next > 900UL) {
+            now = 900UL;
+            sim_arm(&timer, now, 10UL);
+            CHECK(timer.due == 910UL);
+            continue;
+        }
+        CHECK(timer.pending);
+        if (!timer.pending) break;
+        now = next;
+        timer.pending = 0;
+        wakeups++;
+        if (sim_pump(&timer, &resume, now)) started_at = now;
+        else CHECK(timer.pending && timer.due == 1500UL);
+    }
+    CHECK(started_at == 1500UL);
+    CHECK(wakeups == 4U);
+    CHECK(resume == 0UL);
+    /* A cancel (the old live path) loses the request; the pump's look at
+     * the very next wakeup of anything wishes its rest again. */
+    memset(&timer, 0, sizeof(timer));
+    resume = 2000UL;
+    sim_arm(&timer, 500UL, 1500UL);
+    timer.pending = 0;
+    CHECK(!sim_pump(&timer, &resume, 600UL));
+    CHECK(timer.pending && timer.due == 2000UL);
+    /* Every wakeup re-wishing the same end sends no new request. */
+    timer.sent = 0U;
+    CHECK(!sim_pump(&timer, &resume, 700UL));
+    CHECK(!sim_pump(&timer, &resume, 1999UL));
+    CHECK(timer.sent == 0U);
+    CHECK(sim_pump(&timer, &resume, 2000UL));
+}
+
 int main(void)
 {
     test_store();
     test_plan();
     test_due();
     test_timer();
+    test_earliest_wish();
     test_reconnect();
     test_test_limit();
     test_backoff_sequence();

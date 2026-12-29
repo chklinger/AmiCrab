@@ -21,13 +21,14 @@
 #include "openclaw/oc_node_led_amiga.h"
 #include "openclaw/oc_node_status_amiga.h"
 
-/* Seconds on the DateStamp clock, the node control's time base. */
+/* Seconds on the DateStamp clock, the node control's time base (#113:
+ * in seconds, not via the 1/50 s count that jumps in 32 bits). */
 static unsigned long led_now(void)
 {
     struct DateStamp stamp;
     DateStamp(&stamp);
-    return ((unsigned long)stamp.ds_Days * 4320000UL + (unsigned long)stamp.ds_Minute * 3000UL +
-        (unsigned long)stamp.ds_Tick) / 50UL;
+    return oc_node_clock_seconds((unsigned long)stamp.ds_Days, (unsigned long)stamp.ds_Minute,
+        (unsigned long)stamp.ds_Tick);
 }
 
 static void copy_path(char *output, const char *input)

@@ -14,6 +14,7 @@ Neu hier? Beginne mit den Voraussetzungen und folge den Kapiteln.
 @{"3  Gateway einrichten und Amiga koppeln" LINK Verbindung}
 @{"4  Ersten Chat testen und Node verstehen" LINK Test}
 @{"5  Aktualisieren und Fehler eingrenzen" LINK Fehler}
+@{"5a Umstieg von 0.9.25 (von Hand)" LINK Umstieg}
 @{"6  Autor, Quellcode und Lizenzen" LINK Credits}
 
 @endnode
@@ -98,7 +99,12 @@ dem Node weder Dateizugriff noch Befehlsausführung zu erlauben.
 Update: Beende den Chat, folge dem Installer des neuen Pakets und wähle
 die Schublade deiner Installation (bis 0.9.21: SYS:Tools/OpenClaw).
 Bestehende Gateway-Einstellungen, Geräteidentität und Kopplung bleiben
-bei einem normalen Update erhalten. Lösche sie nicht vorsorglich.
+bei einem normalen Update erhalten. Lösche sie nicht vorsorglich. Der
+Installer stoppt den laufenden Node; starte ihn danach wieder mit
+Execute "<Schublade>/Start-OpenClawNode". Ab einer Version mit
+Online-Update geht das auch über Projekt > Nach Updates suchen ...
+(Check for updates ...). Von 0.9.25 aus: siehe
+@{"Umstieg von 0.9.25" LINK Umstieg}.
 
 Keine Chats? Prüfe in Verbindung zuerst das gewählte Gateway-Profil,
 Adresse und Port. Nutze Verbindung testen. Bei WSS prüfe AmiSSL und
@@ -110,6 +116,49 @@ Eine grüne Node-LED schließt einen Fehler im Chatprofil nicht aus.
 
 Für einen Fehlerbericht: Modell, CPU, OS-Version, Netzwerkstack,
 Companion-Version und genaue Meldung notieren. Keine Tokens beilegen.
+
+@{"Inhalt" LINK MAIN}    @{"Weiter" LINK Umstieg}
+@endnode
+
+@node Umstieg "Umstieg von 0.9.25"
+0.9.25 ist die letzte öffentliche 0.9-Version und hat kein Online-
+Update. Der Umstieg geschieht daher einmal von Hand; danach kann sich
+AmiCrab selbst aktualisieren.
+
+1. Sende vorher, was du noch brauchst: Bilder und Dateien eines
+   Entwurfs liegen nur im Speicher und gehen beim Beenden verloren.
+2. AmiCrab beenden (Projekt > Beenden).
+3. AmiCrab-@VERSION@-Workbench.lha vollständig entpacken und Install
+   doppelklicken (ohne Installer: Execute Install-AmiCrab
+   "<deine Schublade>" in einer Shell in der entpackten Schublade).
+4. Die Schublade der vorhandenen Installation wählen. Der Installer
+   muss melden, dass sie aktualisiert wird, nicht neu angelegt;
+   sonst abbrechen.
+5. Den Node wieder starten:
+   Execute "<Schublade>/Start-OpenClawNode"
+6. AmiCrab starten und zur Probe eine kurze Nachricht senden.
+
+Es bleiben Identität, Kopplung, Tokens, OpenClawNode.prefs und
+ENVARC:OpenClaw/Companion.prefs. Nennen die gespeicherten Einstellungen
+für die alte Kopplung mehrere Verbindungen, fragt AmiCrab einmal nach
+(Kopplung behalten / Jetzt nicht) und sendet bis dahin nichts damit.
+Klappt die Übernahme nicht, mit einem frischen Gateway-Token neu
+koppeln (zweimal Neu koppeln ..., Token, Benutzen, Senden).
+
+Neu gegenüber 0.9.25, kurz:
+- Senden geht auch, während eine Antwort läuft. Abbrechen stoppt nur;
+  Bearbeiten > Ungesendete Nachricht in die Eingabe holt eine nicht
+  gesendete Nachricht zurück.
+- Screenshots (Kamera-Knopf, Ctrl Alt S/F/W aus jedem Programm) und
+  Dateien (Datei... oder Icons auf das Fenster ziehen), bis zu vier
+  Anhänge je Nachricht.
+- Das Gateway-Terminal braucht einmalig eine Freigabe von
+  Administratorrechten (operator.admin) am Gateway.
+- AmiCrab sucht beim Start täglich nach Updates (GitHub, braucht
+  AmiSSL); ändern unter Projekt > Update-Optionen ...
+
+Alles Weitere steht in der Anleitung (Help/deutsch/AmiCrab.guide),
+Kapitel 2a.
 
 @{"Inhalt" LINK MAIN}    @{"Weiter" LINK Credits}
 @endnode

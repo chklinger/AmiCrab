@@ -4,13 +4,28 @@
 #include <proto/dos.h>
 
 #include "openclaw/oc_buffer.h"
+#include "openclaw/oc_json.h"
 #include "openclaw/oc_node_invoke.h"
 #include "openclaw/oc_node_platform_amiga.h"
 #include "openclaw/oc_png.h"
 #include <exec/memory.h>
 #include <proto/exec.h>
 
+#include "node_run_envelope.h"
+
 static char request_json[6144];
+
+/* Why the last run()/answer() failed, printed by REQUIRE_STEP (#14). */
+static const char *last_stage = "none";
+static int last_code;
+static const oc_ni_dispatcher *last_dispatcher;
+
+/* system.run needs a Gateway wait that covers its reply margin (#14 M1). */
+static unsigned long envelope_ms(const char *command)
+{
+    return strncmp(command, "system.run", 10U) == 0 && (command[10] == '\0' || command[10] == '.')
+        ? OC_TEST_NATIVE_RUN_ENVELOPE_MS : OC_TEST_NATIVE_FILE_ENVELOPE_MS;
+}
 
 static const char *make_request(const char *id, const char *command, const char *params)
 {
@@ -20,7 +35,9 @@ static const char *make_request(const char *id, const char *command, const char 
     oc_buffer_append_json_string(&buffer, id);
     oc_buffer_append_text(&buffer, ",\"nodeId\":\"amiga-native-test\",\"command\":");
     oc_buffer_append_json_string(&buffer, command);
-    oc_buffer_append_text(&buffer, ",\"timeoutMs\":5000,\"idempotencyKey\":");
+    oc_buffer_append_text(&buffer, ",\"timeoutMs\":");
+    oc_buffer_append_ulong(&buffer, envelope_ms(command));
+    oc_buffer_append_text(&buffer, ",\"idempotencyKey\":");
     oc_buffer_append_json_string(&buffer, id);
     if (params != NULL) {
         oc_buffer_append_text(&buffer, ",\"paramsJSON\":");
@@ -41,12 +58,81 @@ static int run(
     const char *json;
     static oc_ni_request request;
     size_t output_length;
+    last_dispatcher = dispatcher;
+    dispatcher->detail[0] = '\0';
+    last_code = 0;
+    output[0] = '\0';
     json = make_request(id, command, params);
-    if (json == NULL || oc_ni_parse_request(json, strlen(json), &request) != OC_NI_OK ||
-        oc_ni_begin(dispatcher, &request) != OC_NI_OK ||
-        oc_ni_execute(dispatcher, &request, output, output_capacity, &output_length) != OC_NI_OK)
+    if (json == NULL) {
+        last_stage = "make-request";
         return 0;
+    }
+    last_stage = "parse";
+    if ((last_code = (int)oc_ni_parse_request(json, strlen(json), &request)) != OC_NI_OK) return 0;
+    last_stage = "begin";
+    if ((last_code = (int)oc_ni_begin(dispatcher, &request)) != OC_NI_OK) return 0;
+    last_stage = "execute";
+    if ((last_code = (int)oc_ni_execute(dispatcher, &request, output, output_capacity, &output_length)) != OC_NI_OK)
+        return 0;
+    last_stage = "result";
     return strstr(output, "\"ok\":true") != NULL;
+}
+
+/*
+ * #48: a fs.listDir result frame of the 600-entry drawer. The payload must be
+ * the plain array (complete) or {"entries":[...],"truncated":true}; every
+ * element a whole "Entry-NNN.info" name (NNN < 600) seen once; the array
+ * within `raw_cap` bytes. Returns the number of names, or -1.
+ */
+static oc_json_token listing_tokens[1100];
+static char listing_payload[OC_NI_SCRATCH_MAX];
+
+static int check_big_listing(const char *frame, size_t raw_cap, int *truncated)
+{
+    unsigned char seen[600];
+    unsigned int count;
+    unsigned int params;
+    unsigned int value;
+    unsigned int list;
+    unsigned int i;
+    int names;
+    if (oc_json_parse(frame, strlen(frame), listing_tokens, 1100U, 16U, &count) != OC_JSON_OK || count == 0U ||
+        oc_json_object_get(frame, listing_tokens, count, 0U, "params", &params) != OC_JSON_OK ||
+        oc_json_object_get(frame, listing_tokens, count, params, "payloadJSON", &value) != OC_JSON_OK ||
+        listing_tokens[value].type != OC_JSON_STRING ||
+        oc_json_copy_string(frame, &listing_tokens[value], listing_payload, sizeof(listing_payload)) != OC_JSON_OK)
+        return -1;
+    if (oc_json_parse(listing_payload, strlen(listing_payload), listing_tokens, 1100U, 8U, &count) != OC_JSON_OK ||
+        count == 0U) return -1;
+    if (listing_tokens[0].type == OC_JSON_ARRAY) {
+        list = 0U;
+        *truncated = 0;
+    } else if (listing_tokens[0].type == OC_JSON_OBJECT &&
+        oc_json_object_get(listing_payload, listing_tokens, count, 0U, "entries", &list) == OC_JSON_OK &&
+        oc_json_object_get(listing_payload, listing_tokens, count, 0U, "truncated", &value) == OC_JSON_OK &&
+        oc_json_token_equals(listing_payload, &listing_tokens[value], "true") &&
+        listing_tokens[list].type == OC_JSON_ARRAY) {
+        *truncated = 1;
+    } else return -1;
+    if ((size_t)(listing_tokens[list].end - listing_tokens[list].start) > raw_cap) return -1;
+    memset(seen, 0, sizeof(seen));
+    names = 0;
+    for (i = list + 1U; i < count && listing_tokens[i].start < listing_tokens[list].end; i++) {
+        char name[32];
+        unsigned int number;
+        if (listing_tokens[i].parent != (int)list) continue;
+        if (listing_tokens[i].type != OC_JSON_STRING ||
+            oc_json_copy_string(listing_payload, &listing_tokens[i], name, sizeof(name)) != OC_JSON_OK ||
+            strlen(name) != 14U || strncmp(name, "Entry-", 6U) != 0 || strcmp(name + 9, ".info") != 0 ||
+            name[6] < '0' || name[6] > '9' || name[7] < '0' || name[7] > '9' || name[8] < '0' || name[8] > '9')
+            return -1;
+        number = (unsigned int)(name[6] - '0') * 100U + (unsigned int)(name[7] - '0') * 10U +
+            (unsigned int)(name[8] - '0');
+        if (number >= 600U || seen[number]) return -1;
+        seen[number] = 1U;
+        names++;
+    }
+    return names;
 }
 
 static unsigned long bench_bytes;
@@ -107,14 +193,32 @@ static int answer(
     const char *json;
     size_t output_length;
     int needs_snapshot;
+    last_dispatcher = dispatcher;
+    dispatcher->detail[0] = '\0';
+    last_stage = "respond";
+    last_code = 0;
+    output[0] = '\0';
     json = make_request(id, command, params);
-    return json != NULL && oc_ni_respond(dispatcher, json, strlen(json), &request, &needs_snapshot,
-        output, output_capacity, &output_length) == OC_NI_OK && !needs_snapshot;
+    if (json == NULL) return 0;
+    last_code = (int)oc_ni_respond(dispatcher, json, strlen(json), &request, &needs_snapshot,
+        output, output_capacity, &output_length);
+    return last_code == OC_NI_OK && !needs_snapshot;
+}
+
+/* The exact reason on the next emulator run: stage, result code, the
+ * dispatcher's rejection detail and the start of the answer (#14). */
+static void report_failure(const char *output)
+{
+    printf("  stage=%s code=%d\n", last_stage, last_code);
+    if (last_dispatcher != NULL && last_dispatcher->detail[0] != '\0')
+        printf("  detail=%.200s\n", last_dispatcher->detail);
+    printf("  output=%.600s\n", output != NULL ? output : "");
 }
 
 #define REQUIRE_STEP(condition, label) do { \
     if (!(condition)) { \
         printf("native lifecycle failed at %s\n", (label)); \
+        report_failure(output); \
         return 1; \
     } \
 } while (0)
@@ -123,7 +227,9 @@ int main(int argc, char **argv)
 {
     const char *snapshot_path;
     oc_node_platform_amiga native;
-    oc_ni_dispatcher dispatcher;
+    /* Large (scratch, idempotency records with their run line and cwd):
+     * not on the process stack. */
+    static oc_ni_dispatcher dispatcher;
     char output[8192];
     const char *dir;
     const char *first;
@@ -196,6 +302,73 @@ int main(int argc, char **argv)
     printf("native binary Base64 write/read including NUL and 0xff: OK\n");
     printf("native approved system.run with captured output: OK\n");
 
+    /* C-H2: a command that does not end is broken at its limit. */
+    {
+        struct DateStamp before;
+        struct DateStamp after;
+        long elapsed_ticks;
+        DateStamp(&before);
+        REQUIRE_STEP(run(&dispatcher, "run-wait", "system.run",
+            "{\"command\":[\"Wait\",\"600\"],\"rawCommand\":\"Wait 600\",\"timeoutMs\":2000,"
+            "\"approvalDecision\":\"allow-once\",\"systemRunPlan\":{\"commandText\":\"Wait 600\"}}",
+            output, sizeof(output)) &&
+            strstr(output, "\\\"timedOut\\\":true") != NULL, "run-timeout");
+        DateStamp(&after);
+        elapsed_ticks = (after.ds_Days - before.ds_Days) * 86400L * 50L +
+            (after.ds_Minute - before.ds_Minute) * 3000L + (after.ds_Tick - before.ds_Tick);
+        REQUIRE_STEP(elapsed_ticks < (2000L + (long)OC_NI_RUN_REPLY_MARGIN_MS + 1000L) / 20L, "run-timeout-bounded");
+        REQUIRE_STEP(run(&dispatcher, "run-rc", "system.run",
+            "{\"command\":[\"Echo\",\"RC-OK\"],\"rawCommand\":\"Echo RC-OK\",\"timeoutMs\":5000,"
+            "\"approvalDecision\":\"allow-once\",\"systemRunPlan\":{\"commandText\":\"Echo RC-OK\"}}",
+            output, sizeof(output)) &&
+            strstr(output, "\\\"exitCode\\\":0,\\\"timedOut\\\":false") != NULL &&
+            strstr(output, "RC-OK") != NULL, "run-exit-code");
+        REQUIRE_STEP(answer(&dispatcher, "run-nl", "system.run",
+            "{\"command\":[\"Echo\"],\"rawCommand\":\"Echo a\\nDelete RAM:x\",\"approvalDecision\":\"allow-once\","
+            "\"systemRunPlan\":{\"commandText\":\"Echo a\\nDelete RAM:x\"}}",
+            output, sizeof(output)) && strstr(output, "\"ok\":false") != NULL, "run-line-break-refused");
+        REQUIRE_STEP(answer(&dispatcher, "run-dot", "system.run",
+            "{\"command\":[\"x\"],\"rawCommand\":\".KEY x\",\"approvalDecision\":\"allow-once\","
+            "\"systemRunPlan\":{\"commandText\":\".KEY x\"}}",
+            output, sizeof(output)) && strstr(output, "\"ok\":false") != NULL, "run-directive-refused");
+        /* H1: a set that already exists (an older child's) is skipped and
+         * left alone; two runs in a row do not see each other's output. */
+        {
+            char stale[48];
+            BPTR file;
+            BPTR lock;
+            unsigned long next;
+            next = native.run_counter + 1UL;
+            sprintf(stale, "T:OpenClaw-Run-%lu.rc", next);
+            file = Open((STRPTR)stale, MODE_NEWFILE);
+            REQUIRE_STEP(file != 0, "stale-create");
+            (void)FPuts(file, (STRPTR)"0\n");
+            Close(file);
+            REQUIRE_STEP(run(&dispatcher, "run-two-1", "system.run",
+                "{\"command\":[\"Echo\",\"TWO-1\"],\"rawCommand\":\"Echo TWO-1\",\"timeoutMs\":5000,"
+                "\"approvalDecision\":\"allow-once\",\"systemRunPlan\":{\"commandText\":\"Echo TWO-1\"}}",
+                output, sizeof(output)) &&
+                strstr(output, "\\\"exitCode\\\":0,\\\"timedOut\\\":false") != NULL &&
+                strstr(output, "TWO-1") != NULL, "run-skips-stale-set");
+            REQUIRE_STEP(native.run_counter > next, "run-number-skipped");
+            lock = Lock((STRPTR)stale, SHARED_LOCK);
+            REQUIRE_STEP(lock != 0, "stale-set-kept");
+            UnLock(lock);
+            (void)DeleteFile((STRPTR)stale);
+            REQUIRE_STEP(run(&dispatcher, "run-two-2", "system.run",
+                "{\"command\":[\"Echo\",\"TWO-2\"],\"rawCommand\":\"Echo TWO-2\",\"timeoutMs\":5000,"
+                "\"approvalDecision\":\"allow-once\",\"systemRunPlan\":{\"commandText\":\"Echo TWO-2\"}}",
+                output, sizeof(output)) &&
+                strstr(output, "TWO-2") != NULL && strstr(output, "TWO-1") == NULL, "run-second-own-output");
+            REQUIRE_STEP(native.runs_abandoned == 0UL, "no-run-left-behind");
+            sprintf(stale, "T:OpenClaw-Run-%lu.out", native.run_counter);
+            lock = Lock((STRPTR)stale, SHARED_LOCK);
+            if (lock != 0) UnLock(lock);
+            REQUIRE_STEP(lock == 0, "confirmed-run-files-removed");
+        }
+        printf("native bounded system.run (timeout %ld ticks, exit code, one line, fresh sets): OK\n", elapsed_ticks);
+    }
+
     /* Failures answer with the AmigaDOS code and Fault() text. */
     REQUIRE_STEP(answer(&dispatcher, "err-1", "fs.readFile",
         "{\"path\":\"T:OpenClaw-Missing-File\"}", output, sizeof(output)) &&
@@ -205,8 +378,14 @@ int main(int argc, char **argv)
     REQUIRE_STEP(answer(&dispatcher, "err-2", "fs.rename",
         "{\"path\":\"T:OpenClaw-Missing-File\",\"toPath\":\"T:OpenClaw-Other\"}", output, sizeof(output)) &&
         strstr(output, "approval-required: fs.rename") != NULL, "rename-unapproved");
-    REQUIRE_STEP(answer(&dispatcher, "err-3", "system.run",
+    /* SAFE ask:off is the absolute C:Version only (C-H1, #13); a bare
+     * name could resolve to a file in the current directory. */
+    REQUIRE_STEP(answer(&dispatcher, "err-3-bare", "system.run",
         "{\"command\":[\"version\"],\"rawCommand\":\"version\"}", output, sizeof(output)) &&
+        strstr(output, "\"ok\":false") != NULL && strstr(output, "approval-required") != NULL,
+        "run-bare-name-unapproved-refused");
+    REQUIRE_STEP(answer(&dispatcher, "err-3", "system.run",
+        "{\"command\":[\"C:Version\"],\"rawCommand\":\"C:Version\"}", output, sizeof(output)) &&
         strstr(output, "\"ok\":true") != NULL && strstr(output, "exitCode") != NULL, "run-safe-unapproved");
     printf("native error results with IoErr/Fault text and Gateway-shaped system.run: OK\n");
 
@@ -218,6 +397,57 @@ int main(int argc, char **argv)
     REQUIRE_STEP(run(&dispatcher, "lk-5", "fs.delete", "{\"path\":\"T:OpenClaw-Lock/a\",\"approved\":true}", output, sizeof(output)), "lock-delete-file");
     REQUIRE_STEP(run(&dispatcher, "lk-6", "fs.delete", "{\"path\":\"T:OpenClaw-Lock\",\"approved\":true}", output, sizeof(output)), "lock-delete-dir");
     printf("native no lock left after mkdir/write/read/list (drawer deletable): OK\n");
+
+    /* #48: a 600-entry drawer (about 10 KB of names) is listed up to an
+     * entry boundary and flagged truncated, not cut mid-JSON or IoErr 103. */
+    {
+        static char big[12288];
+        char name[48];
+        unsigned int i;
+        BPTR lock;
+        int created;
+        lock = CreateDir((STRPTR)"T:OpenClaw-Big");
+        if (lock != 0) UnLock(lock);
+        created = 1;
+        for (i = 0U; i < 600U && created; i++) {
+            BPTR file;
+            strcpy(name, "T:OpenClaw-Big/Entry-000.info");
+            name[21] = (char)('0' + (i / 100U) % 10U);
+            name[22] = (char)('0' + (i / 10U) % 10U);
+            name[23] = (char)('0' + i % 10U);
+            file = Open((STRPTR)name, MODE_NEWFILE);
+            if (file == 0) created = 0;
+            else Close(file);
+        }
+        if (created) {
+            int names;
+            int truncated;
+            /* Default cap: whole, distinct, valid names up to the 8 KiB cap. */
+            names = -1;
+            truncated = 0;
+            if (run(&dispatcher, "big-1", "fs.listDir", "{\"path\":\"T:OpenClaw-Big\"}", big, sizeof(big)))
+                names = check_big_listing(big, OC_NI_OUTPUT_MAX, &truncated);
+            printf("native 600-entry listing: %d names, truncated=%d\n", names, truncated);
+            created = names > 400 && names < 600 && truncated;
+            /* A small maxOutputBytes: still whole names, still flagged. */
+            names = -1;
+            if (created &&
+                run(&dispatcher, "big-2", "fs.listDir", "{\"path\":\"T:OpenClaw-Big\",\"maxOutputBytes\":100}",
+                    big, sizeof(big)))
+                names = check_big_listing(big, 100U, &truncated);
+            created = created && names >= 5 && names <= 6 && truncated;
+        }
+        for (i = 0U; i < 600U; i++) {
+            strcpy(name, "T:OpenClaw-Big/Entry-000.info");
+            name[21] = (char)('0' + (i / 100U) % 10U);
+            name[22] = (char)('0' + (i / 10U) % 10U);
+            name[23] = (char)('0' + i % 10U);
+            DeleteFile((STRPTR)name);
+        }
+        DeleteFile((STRPTR)"T:OpenClaw-Big");
+        REQUIRE_STEP(created, "big-list-truncated");
+        printf("native 600-entry listing ends at an entry boundary, truncated: OK\n");
+    }
 
     {
         oc_node_snapshot snapshot;

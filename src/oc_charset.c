@@ -71,6 +71,46 @@ static size_t decode_utf8(const unsigned char *input, unsigned long *codepoint)
     return 1U;
 }
 
+/*
+ * Box drawing (U+2500-U+257F) and block elements (U+2580-U+259F), as
+ * terminal programs and updater dialogs draw frames and bars, become one
+ * readable ASCII byte each, so a frame keeps its columns in the fixed-width
+ * code font: lines '-', '=' (double) and '|', diagonals '/', '\' and 'X',
+ * every corner, tee and cross '+'; blocks '#', the light and medium shades
+ * '.' and ':'. 0 for any other code point.
+ */
+static unsigned int box_drawing_ascii(unsigned long codepoint)
+{
+    unsigned int low;
+    if (codepoint >= 0x2580UL && codepoint <= 0x259fUL) {
+        if (codepoint == 0x2591UL) return '.';
+        if (codepoint == 0x2592UL) return ':';
+        return '#';
+    }
+    if (codepoint < 0x2500UL || codepoint > 0x257fUL) return 0U;
+    low = (unsigned int)(codepoint - 0x2500UL);
+    switch (low) {
+    case 0x00U: case 0x01U: case 0x04U: case 0x05U: case 0x08U: case 0x09U:
+    case 0x4cU: case 0x4dU: case 0x74U: case 0x76U: case 0x78U: case 0x7aU:
+    case 0x7cU: case 0x7eU:
+        return '-';
+    case 0x50U:
+        return '=';
+    case 0x02U: case 0x03U: case 0x06U: case 0x07U: case 0x0aU: case 0x0bU:
+    case 0x4eU: case 0x4fU: case 0x51U: case 0x75U: case 0x77U: case 0x79U:
+    case 0x7bU: case 0x7dU: case 0x7fU:
+        return '|';
+    case 0x71U:
+        return '/';
+    case 0x72U:
+        return '\\';
+    case 0x73U:
+        return 'X';
+    default:
+        return '+';
+    }
+}
+
 static int append_amiga_codepoint(
     char *output,
     size_t capacity,
@@ -93,6 +133,17 @@ static int append_amiga_codepoint(
     if (codepoint == 0x2026UL) return append_ascii(output, capacity, used, "...");
     if (codepoint == 0x2022UL) return append_byte(output, capacity, used, '*');
     if (codepoint == 0x20acUL) return append_ascii(output, capacity, used, "EUR");
+    if (box_drawing_ascii(codepoint) != 0U)
+        return append_byte(output, capacity, used, box_drawing_ascii(codepoint));
+    /* Arrows and triangles of dialogs and scroll bars: one byte each. */
+    if (codepoint == 0x2191UL || codepoint == 0x25b2UL || codepoint == 0x25b4UL)
+        return append_byte(output, capacity, used, '^');
+    if (codepoint == 0x2193UL || codepoint == 0x25bcUL || codepoint == 0x25beUL)
+        return append_byte(output, capacity, used, 'v');
+    if (codepoint == 0x25b6UL || codepoint == 0x25b8UL)
+        return append_byte(output, capacity, used, '>');
+    if (codepoint == 0x25c0UL || codepoint == 0x25c2UL)
+        return append_byte(output, capacity, used, '<');
     if (codepoint == 0x2190UL) return append_ascii(output, capacity, used, "<-");
     if (codepoint == 0x2192UL) return append_ascii(output, capacity, used, "->");
     if (codepoint == 0x2764UL) return append_ascii(output, capacity, used, "<3");

@@ -79,7 +79,6 @@ void oc_gateway_init(oc_gateway *gateway);
 oc_result oc_gateway_socket_opened(oc_gateway *gateway);
 oc_result oc_gateway_challenge_received(oc_gateway *gateway);
 oc_result oc_gateway_hello_received(oc_gateway *gateway);
-void oc_gateway_disconnected(oc_gateway *gateway);
 oc_result oc_gateway_accept_event_sequence(oc_gateway *gateway, unsigned long sequence);
 
 oc_result oc_build_device_auth_payload_v3(
@@ -102,6 +101,15 @@ oc_result oc_build_connect_request_with_auth_field(
     const oc_connect_request *request,
     const char *auth_field);
 
+/* The same with an explicit scopes array (a JSON array; the terminal
+ * connection asks for operator.admin besides read and write, 1.0.17). */
+oc_result oc_build_connect_request_scoped(
+    char *output,
+    size_t output_capacity,
+    const oc_connect_request *request,
+    const char *auth_field,
+    const char *scopes_json);
+
 oc_result oc_build_chat_send_request(
     char *output,
     size_t output_capacity,
@@ -109,6 +117,59 @@ oc_result oc_build_chat_send_request(
     const char *session_key,
     const char *message,
     const char *idempotency_key);
+
+/*
+ * The start of a chat.send request that carries one PNG: everything up to
+ * and including the opening quote of the attachment's base64 "content".
+ * The base64 text and OC_CHAT_ATTACH_TAIL follow (oc_chat_attach.h). The
+ * message may be empty: the picture alone is sent. width and height are
+ * the picture's size in pixels.
+ */
+oc_result oc_build_chat_send_attachment_head(
+    char *output,
+    size_t output_capacity,
+    const char *request_id,
+    const char *session_key,
+    const char *message,
+    const char *idempotency_key,
+    const char *file_name,
+    unsigned long width,
+    unsigned long height);
+
+/*
+ * One attachment of a chat.send request (oc_build_chat_send_pictures): a
+ * screenshot (file 0: "type":"image", image/png, width and height) or,
+ * since 0.9.35, a file (file 1: "type":"file", mime_type, "origin":"file"
+ * and its size_bytes; width and height are not sent).
+ */
+typedef struct oc_chat_send_picture {
+    const char *file_name;
+    unsigned long width;
+    unsigned long height;
+    int file;
+    const char *mime_type;
+    unsigned long size_bytes;
+} oc_chat_send_picture;
+
+/*
+ * The text of a chat.send request that carries `count` attachments (1 to 4) in
+ * this order, with cuts[i] the offset where picture i's base64 content
+ * goes (oc_chat_attach_stream_init_many): the request up to the first
+ * "content":", every next picture's head, and OC_CHAT_ATTACH_TAIL. *length
+ * gets the text's length. The message may be empty. For one picture the
+ * text is the attachment head followed by the tail.
+ */
+oc_result oc_build_chat_send_pictures(
+    char *output,
+    size_t output_capacity,
+    const char *request_id,
+    const char *session_key,
+    const char *message,
+    const char *idempotency_key,
+    const oc_chat_send_picture *pictures,
+    unsigned int count,
+    size_t *cuts,
+    size_t *length);
 
 oc_result oc_decode_gateway_frame(
     const char *json,

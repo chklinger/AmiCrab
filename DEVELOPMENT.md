@@ -55,6 +55,15 @@ hosts by re-checking the target before the rename). Load-or-create takes an
 injected random source, refuses to create a file when randomness fails, and
 wipes temporary seed buffers.
 
+The online update trusts only a signed manifest
+(`oc_update_manifest`: Ed25519 over every field, the key id and channel of
+the build's one key, no unsigned fallback) and an archive with exactly the
+signed size and SHA-256 whose table stays inside its drawer. Release
+builds hold only the release key (its private half stays in the build
+machine's Keychain, docs/RELEASE.md), internal test builds only a
+disposable key under `build/`; the package stager refuses test builds. It never sends a credential and
+follows redirects only for GitHub, only over https.
+
 The package never contains an identity, a token, credentials or a Gateway
 address. It does not include the licensed Commodore Installer; the Install
 icon names just `Installer`, which Workbench finds through its command path

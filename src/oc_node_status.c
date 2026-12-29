@@ -164,6 +164,11 @@ void oc_node_control_launch_failed(oc_node_control *control)
     control->result_state_valid = 0;
 }
 
+unsigned long oc_node_clock_seconds(unsigned long days, unsigned long minute, unsigned long tick)
+{
+    return (days * 86400UL + minute * 60UL + tick / 50UL) & 0xFFFFFFFFUL;
+}
+
 oc_node_action oc_node_control_tick(
     oc_node_control *control,
     const oc_node_status_snapshot *snapshot,
@@ -171,7 +176,10 @@ oc_node_action oc_node_control_tick(
 {
     unsigned long elapsed;
     if (control == NULL || snapshot == NULL) return OC_NODE_ACTION_NONE;
-    elapsed = now >= control->phase_started ? now - control->phase_started : 0UL;
+    /* (#113) Clock set back: count the phase's time again from here,
+     * instead of standing still until the clock has caught up. */
+    if (now < control->phase_started) control->phase_started = now;
+    elapsed = now - control->phase_started;
     switch (control->phase) {
     case OC_NODE_PHASE_STOPPING:
     case OC_NODE_PHASE_RESTART_STOPPING:

@@ -37,7 +37,7 @@ MSG_VIEW_ACTIVE (10//)
 Active
 ;
 MSG_BUTTON_RENAME (11//)
-_Rename
+Re_name
 ;
 MSG_LABEL_MESSAGE (12//)
 Message
@@ -217,7 +217,7 @@ MSG_DELIVERED_WAITING (70//)
 Message delivered - waiting for the reply
 ;
 MSG_HELD (71//)
-Not sent (Gateway unreachable); Send retries, Cancel returns it to the input
+Not sent (Gateway unreachable); Send retries, Edit > Unsent message to input edits it
 ;
 MSG_NO_ACK (72//)
 No receipt - delivery unclear, not sent again (Cancel releases)
@@ -256,7 +256,7 @@ MSG_GATEWAY_REJECTED (83//)
 The Gateway rejected the message
 ;
 MSG_QUEUE_RELEASE_HINT (84//)
-(delivery unclear; Cancel releases the queue)
+(delivery unclear, not sent again; Cancel releases it)
 ;
 MSG_ABORT_NOT_SENT (85//)
 Cancel not sent: %s
@@ -382,7 +382,7 @@ MSG_PREFS_SAVED_TOKEN_FAILED (125//)
 Settings saved; the token could not be written
 ;
 MSG_PREFS_SAVED_NODE_FAILED (126//)
-Settings saved; node settings not written
+Settings saved; node settings not written (OpenClawNode.prefs busy or protected). Save again.
 ;
 MSG_PREFS_SAVED (127//)
 Saved (ENV: and ENVARC:)
@@ -880,7 +880,7 @@ MSG_PREFS_SESSION (291//)
 Default session
 ;
 MSG_PREFS_HISTORY (292//)
-History per page
+Messages per history page
 ;
 MSG_PREFS_LIVE (293//)
 Live updates of the session
@@ -970,7 +970,7 @@ MSG_PREFS_GW_DEFAULT_SET (321//)
 Default Gateway set
 ;
 MSG_PREFS_REPAIR_CONFIRM (322//)
-Re-pair removes the pairing; click again
+Re-pair removes the pairing; click again within 10 s
 ;
 MSG_PREFS_COLOR_PICKED (323//)
 Colour chosen
@@ -1003,7 +1003,7 @@ MSG_ABOUT_GUIDE (332//)
 Open _guide ...
 ;
 MSG_ABOUT_CREDITS (333//)
-_Credits & licenses ...
+C_redits & licenses ...
 ;
 MSG_ABOUT_OPENED (334//)
 Opened: %s
@@ -1045,7 +1045,7 @@ MSG_CFG_BAD_PORT_RANGE (346//)
 Port must be 1-65535
 ;
 MSG_CFG_BAD_HISTORY (347//)
-History per page must be 0-200
+Messages per history page must be 0-200
 ;
 MSG_CFG_UNKNOWN_FORMAT (348//)
 Unknown file format
@@ -1072,5 +1072,841 @@ MSG_TREE_NEW (355//)
 New session
 ;
 MSG_UNSENT_KEPT_INPUT (356//)
-Input not empty; the unsent message stays on hold (clear the input, then Cancel)
+Input not empty; the unsent message stays on hold (clear the input, then choose Edit > Unsent message to input again)
+;
+MSG_BUTTON_SHOT (357//)
+Sc_reenshot
+;
+MSG_SHOT_ATTACHED (358//)
+Screenshot attached; it is sent with your next message
+;
+MSG_SHOT_DISCARDED (359//)
+Screenshot discarded
+;
+MSG_SHOT_CANCELLED (360//)
+Screenshot cancelled
+;
+MSG_SHOT_FAILED (361//)
+Screenshot failed
+;
+MSG_SHOT_FAILED_MEMORY (362//)
+Screenshot failed: not enough memory
+;
+MSG_SHOT_FAILED_SCREEN (363//)
+Screenshot failed: the screen cannot be read
+;
+MSG_SHOT_FAILED_START (364//)
+Screenshot failed: the capture could not be started
+;
+MSG_SHOT_TOO_MANY (365//)
+Too many screenshots are waiting to be sent; send or remove one first
+;
+MSG_SHOT_NO_CHAT (366//)
+Open a chat before taking a screenshot
+;
+MSG_SHOT_COUNTDOWN (367//)
+Screenshot in %s s (Cancel stops it)
+;
+MSG_SHOT_SELECT_RECT (368//)
+Drag a rectangle; Esc or the right mouse button cancels
+;
+MSG_SHOT_SELECT_WINDOW (369//)
+Click the window to capture; Esc or the right mouse button cancels
+;
+MSG_SHOT_OTHER_SCREEN (370//)
+The front screen is not public; the default public screen was captured
+;
+MSG_SHOT_REMOVED (371//)
+Screenshot removed from the message
+;
+MSG_SHOT_WINDOW_TITLE (372//)
+Screenshot
+;
+MSG_SHOT_LABEL_MODE (373//)
+Capture
+;
+MSG_SHOT_MODE_SCREEN (374//)
+Whole screen
+;
+MSG_SHOT_MODE_WINDOW (375//)
+One window
+;
+MSG_SHOT_MODE_RECT (376//)
+Rectangle
+;
+MSG_SHOT_LABEL_DELAY (377//)
+Delay (seconds)
+;
+MSG_SHOT_LABEL_HIDE (378//)
+Hide AmiCrab while capturing
+;
+MSG_SHOT_BUTTON_CAPTURE (379//)
+_Capture
+;
+MSG_SHOT_BUTTON_CANCEL (380//)
+C_ancel
+;
+MSG_SHOT_REVIEW_TITLE (381//)
+Screenshot - review
+;
+MSG_SHOT_REVIEW_INFO (382//)
+%s x %s pixels, %s bytes
+;
+MSG_SHOT_REVIEW_HINT (383//)
+Nothing is sent until you press Send in the chat
+;
+MSG_SHOT_BUTTON_ATTACH (384//)
+_Attach
+;
+MSG_SHOT_BUTTON_DISCARD (385//)
+_Discard
+;
+MSG_SHOT_BUTTON_REMOVE (386//)
+Re_move
+;
+MSG_SHOT_DRAFT_LABEL (387//)
+Screenshot %s x %s
+;
+MSG_SHOT_DRAFT_NONE (388//)
+No attachment
+;
+MSG_SHOT_MARK (389//)
+[Screenshot]
+;
+MSG_SHOT_HELD_KEPT (390//)
+The chat already has another screenshot; the unsent message stays on hold
+;
+MSG_SHOT_HOTKEY_ENABLE (391//)
+Global screenshot hotkeys
+;
+MSG_SHOT_HOTKEY_INVALID (392//)
+A screenshot hotkey is not a valid key description
+;
+MSG_SHOT_HOTKEY_UNAVAILABLE (393//)
+Screenshot hotkeys unavailable (commodities.library)
+;
+MSG_SHOT_HOTKEY_DUPLICATE (394//)
+Screenshot hotkeys unavailable: another AmiCrab already owns them
+;
+MSG_SHOT_HOTKEY_DISABLED (395//)
+Screenshot hotkeys switched off by Exchange
+;
+MSG_SHOT_HOTKEY_ENABLED (396//)
+Screenshot hotkeys switched on by Exchange
+;
+MSG_SHOT_HOTKEY_REMOVED (397//)
+Screenshot hotkeys removed by Exchange (Settings switch them on again)
+;
+MSG_SHOT_CX_TITLE (398//)
+AmiCrab screenshot hotkeys
+;
+MSG_SHOT_CX_DESCRIPTION (399//)
+Attaches a screenshot to the chat
+;
+MSG_SHOT_STALLED (400//)
+Screenshot did not finish and was given up; AmiCrab keeps running
+;
+MSG_SHOT_HINT_RECT (401//)
+Drag an area   Esc: Cancel
+;
+MSG_SHOT_HINT_WINDOW (402//)
+Click a window   Esc: Cancel
+;
+MSG_SHOT_NOTICE_TAKEN (403//)
+Screenshot taken - preview follows
+;
+MSG_SHOT_NOTICE_COUNT (404//)
+Screenshot in %s s
+;
+MSG_SHOT_NOTICE_TAKING (405//)
+Taking the screenshot ...
+;
+MSG_HISTORY_IMAGE (406//)
+[Image]
+;
+MSG_HISTORY_IMAGES (407//)
+[%s more images]
+;
+MSG_SHOT_LIMIT (408//)
+This message already has four screenshots; send it or remove one first
+;
+MSG_SHOT_DRAFT_COUNT (409//)
+%s of %s screenshots
+;
+MSG_SHOT_SELECTED (410//)
+Screenshot %s of %s selected - trash removes it
+;
+MSG_SHOT_LIMIT_CUE (411//)
+Max. 4 screenshots: remove one or send
+;
+MSG_BUTTON_FILE (412//)
+_File...
+;
+MSG_FILE_REQ_TITLE (413//)
+Files (Shift-click: several)
+;
+MSG_FILE_ATTACHED (414//)
+%s attached; nothing is sent until you press Send
+;
+MSG_FILES_ATTACHED (415//)
+%s files attached; nothing is sent until you press Send
+;
+MSG_FILE_LIMIT (416//)
+This message already has four attachments; send it or remove one first
+;
+MSG_FILE_LEFT_OUT (417//)
+%s attached, %s left out: at most four attachments per message
+;
+MSG_FILE_TOO_MANY (418//)
+Too many attachments are waiting to be sent; send or remove one first
+;
+MSG_FILE_NOT_FOUND (419//)
+%s was not found
+;
+MSG_FILE_NOT_REGULAR (420//)
+%s is no file: drawers and disks cannot be attached
+;
+MSG_FILE_EMPTY (421//)
+%s is empty and was not attached
+;
+MSG_FILE_TOO_LARGE (422//)
+%s is larger than %s KiB and was not attached
+;
+MSG_FILE_NO_MEMORY (423//)
+Not enough memory for %s; it was not attached
+;
+MSG_FILE_UNREADABLE (424//)
+%s could not be read
+;
+MSG_FILE_CHANGED (425//)
+%s changed while it was read; try again
+;
+MSG_FILE_NO_CHAT (426//)
+Open a chat before attaching files
+;
+MSG_FILE_REQ_FAILED (427//)
+The file requester could not be opened
+;
+MSG_FILE_REQ_OPEN (428//)
+File requester still open: shown in front
+;
+MSG_FILE_REMOVED (429//)
+%s removed from the message
+;
+MSG_ATTACH_DRAFT_COUNT (430//)
+%s of 4 attachments: %s
+;
+MSG_FILE_DRAFT_LABEL (431//)
+%s, %s bytes
+;
+MSG_FILE_SELECTED (432//)
+Attachment %s of %s selected - trash removes it
+;
+MSG_FILE_MARK (433//)
+[File: %s]
+;
+MSG_ATTACH_LIMIT_CUE (434//)
+Max. 4 attachments: remove one or send
+;
+MSG_ATTACH_HELD_KEPT (435//)
+The draft has too many attachments; the unsent message stays on hold
+;
+MSG_FILE_QUIT_WAIT (436//)
+AmiCrab quits once the requester is closed
+;
+MSG_FILE_REQ_HINT (437//)
+Shift-click selects several files
+;
+MSG_FILE_REQ_CLOSED (438//)
+Requester closed; nothing attached
+;
+; Retired (0.9.40 screenshot options: Save, hotkeys dialog): kept for its ID, no longer shown.
+MSG_SHOT_BUTTON_APPLY (439//)
+A_pply
+;
+MSG_SHOT_APPLIED (440//)
+Screenshot defaults saved; nothing captured
+;
+MSG_SHOT_APPLIED_UNSAVED (441//)
+Screenshot defaults changed until AmiCrab quits; they could not be saved
+;
+; Retired (0.9.40 screenshot options: Save, hotkeys dialog): kept for its ID, no longer shown.
+MSG_SHOT_OPTIONS_HINT (442//)
+Capture: once, nothing is saved.
+;
+; Retired (0.9.40 screenshot options: Save, hotkeys dialog): kept for its ID, no longer shown.
+MSG_SHOT_OPTIONS_KEYS (443//)
+%s rectangle, %s screen, %s window
+;
+; Retired (0.9.40 screenshot options: Save, hotkeys dialog): kept for its ID, no longer shown.
+MSG_SHOT_OPTIONS_KEYS_OFF (444//)
+Screenshot hotkeys are off (Settings).
+;
+; Retired (0.9.40 screenshot options: Save, hotkeys dialog): kept for its ID, no longer shown.
+MSG_SHOT_OPTIONS_KEY_NONE (445//)
+-
+;
+MSG_SHOT_OPTIONS_FULL (446//)
+Capture is off now (message full or no chat).
+;
+MSG_MENU_SHOT_OPTIONS (447//)
+Screenshot options ...
+;
+MSG_SHOT_HOTKEY_RECT (448//)
+Rectangle
+;
+MSG_SHOT_HOTKEY_SCREEN (449//)
+Whole screen
+;
+MSG_SHOT_HOTKEY_WINDOW (450//)
+Active window
+;
+MSG_SHOT_HOTKEY_INVALID_KEY (451//)
+The screenshot hotkey for %s is not a valid key description
+;
+MSG_SHOT_HOTKEY_SAME (452//)
+Two screenshot hotkeys name the same key
+;
+MSG_SHOT_HOTKEY_SAME_OFF (453//)
+Two screenshot hotkeys name the same key; only the first one works
+;
+MSG_SHOT_HOTKEY_SOME_INVALID (454//)
+A screenshot hotkey is not a valid key description and stays off
+;
+MSG_SHOT_HOTKEY_EMPTY_HINT (455//)
+Leave a key empty to switch only that one off
+;
+; Retired (0.9.40 screenshot options: Save, hotkeys dialog): kept for its ID, no longer shown.
+MSG_SHOT_OPTIONS_HINT_APPLY (456//)
+Apply: save as the defaults, no capture.
+;
+; Retired (0.9.40 screenshot options: Save, hotkeys dialog): kept for its ID, no longer shown.
+MSG_SHOT_OPTIONS_KEYS_TITLE (457//)
+Hotkeys, always at once, without these options:
+;
+MSG_MENU_UPDATE_CHECK (458//)
+Check for updates ...
+;
+MSG_MENU_UPDATE_OPTIONS (459//)
+Update options ...
+;
+MSG_UPDATE_TITLE (460//)
+AmiCrab update
+;
+MSG_UPDATE_AVAILABLE (461//)
+AmiCrab %s is available.
+;
+MSG_UPDATE_INSTALLED (462//)
+Installed: %s
+;
+MSG_UPDATE_VERSION_BUILD (463//)
+%s (build %s)
+;
+MSG_UPDATE_SIZE (464//)
+Download: %s KB, dated %s
+;
+MSG_UPDATE_FROM (465//)
+From: %s
+;
+; Retired (0.9.38 update window layout): kept for its ID, no longer shown.
+MSG_UPDATE_NOTES (466//)
+What is new:
+;
+; Retired (0.9.38 update window layout): kept for its ID, no longer shown.
+MSG_UPDATE_NOTES_MORE (467//)
+(more in the readme)
+;
+MSG_UPDATE_CONSENT_HINT (468//)
+Update downloads it, installs it and restarts AmiCrab.
+;
+MSG_UPDATE_BUTTON_UPDATE (469//)
+_Update
+;
+MSG_UPDATE_BUTTON_LATER (470//)
+_Later
+;
+MSG_UPDATE_BUTTON_IGNORE (471//)
+_Ignore
+;
+MSG_UPDATE_PROGRESS_TITLE (472//)
+Updating AmiCrab
+;
+MSG_UPDATE_STEP_PREPARE (473//)
+Checking LhA and free space ...
+;
+MSG_UPDATE_STEP_CONNECT (474//)
+Connecting ...
+;
+MSG_UPDATE_STEP_DOWNLOAD (475//)
+Downloading: %s of %s KB
+;
+MSG_UPDATE_STEP_VERIFY (476//)
+Checking the archive ...
+;
+MSG_UPDATE_STEP_EXTRACT (477//)
+Unpacking with LhA ...
+;
+MSG_UPDATE_STEP_INSTALL (478//)
+Installing ...
+;
+MSG_UPDATE_BUTTON_CANCEL (479//)
+_Cancel
+;
+MSG_UPDATE_BUTTON_OK (480//)
+_OK
+;
+MSG_UPDATE_CURRENT (481//)
+AmiCrab %s is up to date.
+;
+MSG_UPDATE_CHECKING (482//)
+Checking for updates ...
+;
+MSG_UPDATE_CHECK_FAILED (483//)
+The update check failed: %s
+;
+MSG_UPDATE_INSTALL_FAILED (484//)
+The update was not installed: %s
+;
+MSG_UPDATE_IGNORED_STATUS (485//)
+Update %s ignored (Update options can reset this)
+;
+MSG_UPDATE_LATER_STATUS (486//)
+Update %s: later
+;
+MSG_UPDATE_RESTARTING (487//)
+Update installed; AmiCrab restarts ...
+;
+MSG_UPDATE_CONFIRMED (488//)
+AmiCrab was updated to %s.
+;
+; Retired (0.9.38 update window layout): kept for its ID, no longer shown.
+MSG_UPDATE_NODE_HINT (489//)
+OpenClawNode uses the new version from its next start.
+;
+MSG_UPDATE_ROLLED_BACK (490//)
+The update was undone; %s is installed again.
+;
+MSG_UPDATE_ROLLBACK_FAILED (491//)
+The update could not be undone; see AmiCrabUpdate.pending in the AmiCrab drawer
+;
+MSG_UPDATE_DRAFT_ATTACHED (492//)
+Send or remove the attachments first; the restart would lose them
+;
+MSG_UPDATE_OPTIONS_TITLE (493//)
+Update options
+;
+MSG_UPDATE_LABEL_CHECK (494//)
+_Check
+;
+MSG_UPDATE_CHECK_STARTUP (495//)
+At every start
+;
+MSG_UPDATE_CHECK_DAILY (496//)
+Daily, at the start
+;
+MSG_UPDATE_CHECK_WEEKLY (497//)
+Weekly, at the start
+;
+MSG_UPDATE_CHECK_OFF (498//)
+Only from the menu
+;
+MSG_UPDATE_LABEL_SOURCE (499//)
+S_ource
+;
+MSG_UPDATE_SOURCE_GITHUB (500//)
+GitHub releases
+;
+MSG_UPDATE_SOURCE_HTTP (501//)
+Web server (URL)
+;
+MSG_UPDATE_SOURCE_DRAWER (502//)
+Drawer (e.g. a NAS)
+;
+MSG_UPDATE_LABEL_URL (503//)
+_URL
+;
+MSG_UPDATE_LABEL_DRAWER (504//)
+_Drawer
+;
+MSG_UPDATE_IGNORED (505//)
+Ignored: %s
+;
+MSG_UPDATE_IGNORED_NONE (506//)
+No update is ignored.
+;
+MSG_UPDATE_BUTTON_RESET (507//)
+_Reset ignored
+;
+MSG_UPDATE_BUTTON_SAVE (508//)
+_Save
+;
+MSG_UPDATE_BUTTON_CHECK_NOW (509//)
+Check _now
+;
+MSG_UPDATE_INVALID_URL (510//)
+The URL must start with http:// or https:// and name no user
+;
+MSG_UPDATE_INVALID_DRAWER (511//)
+The drawer must be an AmigaDOS path such as NAS:Updates
+;
+MSG_UPDATE_OPTIONS_SAVED (512//)
+Update options saved
+;
+MSG_UPDATE_OPTIONS_NOT_SAVED (513//)
+Update options could not be saved
+;
+MSG_UPDATE_TEST_BUILD (514//)
+Test build: updates only from a test source
+;
+MSG_UPDATE_ERR_NO_KEY (515//)
+this AmiCrab has no update key
+;
+MSG_UPDATE_ERR_SOURCE (516//)
+the update source is not set or not valid
+;
+MSG_UPDATE_ERR_NETWORK (517//)
+the source cannot be reached
+;
+MSG_UPDATE_ERR_TIMEOUT (518//)
+the source did not answer in time
+;
+MSG_UPDATE_ERR_HTTP (519//)
+the source answered with an error or an unsafe redirect
+;
+MSG_UPDATE_ERR_TLS (520//)
+the secure connection failed (AmiSSL with its certificates is needed)
+;
+MSG_UPDATE_ERR_MANIFEST (521//)
+the update description is not valid or not signed
+;
+MSG_UPDATE_ERR_NO_LHA (522//)
+LhA was not found (C:LhA)
+;
+MSG_UPDATE_ERR_SPACE (523//)
+not enough free space on the AmiCrab volume
+;
+MSG_UPDATE_ERR_ARCHIVE (524//)
+the archive does not match its signed description
+;
+MSG_UPDATE_ERR_EXTRACT (525//)
+LhA could not unpack the archive
+;
+MSG_UPDATE_ERR_FILES (526//)
+the program files could not be written; nothing was changed
+;
+MSG_UPDATE_ERR_SWAP (527//)
+replacing the files failed; the previous version is back
+;
+MSG_UPDATE_ERR_BUSY (528//)
+another update is not finished
+;
+MSG_UPDATE_ERR_CANCELLED (529//)
+cancelled
+;
+MSG_UPDATE_ERR_MEMORY (530//)
+not enough memory
+;
+MSG_UPDATE_ERR_RESTART (531//)
+the watchdog OpenClawStart cannot be started
+;
+MSG_SHOT_BUTTON_SAVE (532//)
+_Save
+;
+MSG_SHOT_BUTTON_KEYS (533//)
+Show _hotkeys ...
+;
+MSG_SHOT_KEYS_TITLE (534//)
+Screenshot hotkeys
+;
+MSG_SHOT_KEYS_BUTTON_OK (535//)
+_OK
+;
+MSG_SHOT_KEY_CUSTOM (536//)
+%s (own key)
+;
+MSG_SHOT_KEY_EMPTY (537//)
+off (no key set)
+;
+MSG_SHOT_KEY_ALL_OFF (538//)
+%s (off: hotkeys off in Settings)
+;
+MSG_SHOT_KEY_INVALID (539//)
+%s (off: not a valid key)
+;
+MSG_SHOT_KEY_SAME (540//)
+%s (off: the same key as another)
+;
+MSG_SHOT_KEY_PAUSED (541//)
+%s (off in Exchange)
+;
+MSG_SHOT_KEY_UNAVAILABLE (542//)
+%s (not available)
+;
+MSG_ATTACH_HINT_SHOT (543//)
+Screenshot: take a picture for this message
+;
+MSG_ATTACH_HINT_FILE (544//)
+File: attach files to this message
+;
+MSG_ATTACH_HINT_FILE_DROP (545//)
+File: attach files (or drop icons here)
+;
+MSG_ATTACH_HINT_REMOVE (546//)
+Trash: remove the selected or newest attachment
+;
+MSG_ATTACH_HINT_REMOVE_NONE (547//)
+Trash: no attachment to remove yet
+;
+MSG_MENU_TERMINAL (548//)
+Gateway terminal ...
+;
+MSG_BUTTON_TERMINAL (549//)
+_Terminal
+;
+MSG_ATTACH_HINT_TERMINAL (550//)
+Terminal: open a shell window on the Gateway
+;
+MSG_TERM_TITLE (551//)
+AmiCrab Terminal %s
+;
+MSG_TERM_TITLE_NAMED (552//)
+AmiCrab Terminal %s: %s
+;
+MSG_TERM_TITLE_WAITING (553//)
+AmiCrab Terminal %s (waiting)
+;
+MSG_TERM_TITLE_ENDED (554//)
+AmiCrab Terminal %s (ended)
+;
+MSG_TERM_CONNECTING (555//)
+Connecting to the Gateway ...
+;
+MSG_TERM_APPROVAL (556//)
+The Gateway terminal needs administrator access (operator.admin) for this Amiga. A request has been sent to the Gateway.
+;
+MSG_TERM_APPROVE_COMMAND (557//)
+Approve it on the Gateway host with:  openclaw devices approve %s
+;
+MSG_TERM_APPROVAL_WAIT (558//)
+Waiting for the approval. Close this window to stop waiting; the chat keeps working.
+;
+MSG_TERM_APPROVED (559//)
+Access approved. Opening the terminal ...
+;
+MSG_TERM_REJECTED (560//)
+The Gateway owner rejected the request. No terminal was opened.
+;
+MSG_TERM_EXPIRED (561//)
+The request expired without an answer. Open a new terminal window to ask again.
+;
+MSG_TERM_UPGRADE_REFUSED (562//)
+The Gateway did not accept the access request: %s
+;
+MSG_TERM_NO_TERMINAL (563//)
+This Gateway offers no terminal (terminal.open is missing).
+;
+MSG_TERM_NO_UPGRADE (564//)
+This Gateway cannot grant a paired device administrator access (device.scopes.requestUpgrade is missing).
+;
+MSG_TERM_NOT_PAIRED (565//)
+AmiCrab is not paired with this Gateway yet. Connect the chat first, then open the terminal.
+;
+MSG_TERM_NO_IDENTITY (566//)
+The device identity of AmiCrab cannot be read.
+;
+MSG_TERM_UNREACHABLE (567//)
+The Gateway cannot be reached.
+;
+MSG_TERM_LOGIN_REFUSED (568//)
+The Gateway refused the login: %s
+;
+MSG_TERM_GRANT_VOID (569//)
+The administrator access of this Amiga is no longer valid. Asking for it again ...
+;
+MSG_TERM_REFUSED (570//)
+The Gateway refused the terminal: %s
+;
+MSG_TERM_DISABLED (571//)
+The terminal is switched off on the Gateway (gateway.terminal.enabled).
+;
+MSG_TERM_EXITED (572//)
+[The shell exited with code %s.]
+;
+MSG_TERM_ENDED (573//)
+[The terminal session ended: %s]
+;
+MSG_TERM_LOST (574//)
+[The connection to the Gateway was lost. The session ended; nothing typed is sent again.]
+;
+MSG_TERM_SKIPPED (575//)
+[Output too large for this Amiga was skipped.]
+;
+MSG_TERM_SAVE_FAILED (576//)
+The new device token could not be stored. The terminal stays closed; the chat keeps its access.
+;
+MSG_TERM_MEMORY (577//)
+Not enough memory for the terminal.
+;
+MSG_TERM_ALL_OPEN (578//)
+All four terminal windows are already open.
+;
+MSG_TERM_NO_WINDOW (579//)
+The terminal window could not be opened.
+;
+MSG_TERM_MENU (580//)
+Terminal
+;
+MSG_TERM_MENU_COPY (581//)
+Copy
+;
+MSG_TERM_MENU_PASTE (582//)
+Paste
+;
+MSG_TERM_MENU_CLEAR (583//)
+Clear scrollback
+;
+MSG_TERM_MENU_CLOSE (584//)
+Close
+;
+MSG_TERM_NO_AGENT (585//)
+The session of this chat names no valid agent, so the terminal has no owner. Open it from another chat.
+;
+MSG_TERM_WRONG_AGENT (586//)
+The Gateway opened the terminal for agent %s instead of %s. It was closed again.
+;
+MSG_TERM_OWNER_REQUIRED (587//)
+This chat names no agent and the Gateway has several. Open the terminal from a chat of the agent it should belong to.
+;
+MSG_TERM_MENU_SETTINGS (588//)
+Settings
+;
+MSG_TERM_MENU_LINES (589//)
+Scrollback
+;
+MSG_TERM_MENU_LINES_N (590//)
+%s lines
+;
+MSG_TERM_MENU_COLOURS (591//)
+Colours
+;
+MSG_TERM_MENU_WORKBENCH (592//)
+Workbench colours
+;
+MSG_TERM_MENU_LIGHT (593//)
+Light background
+;
+MSG_TERM_MENU_DARK (594//)
+Dark background
+;
+MSG_TERM_MENU_RESTORE (595//)
+Restore defaults
+;
+MSG_TAB_TERMINAL (596//)
+Terminal
+;
+MSG_PREFS_TERM_NEW (597//)
+Defaults for new terminal windows.
+;
+MSG_PREFS_TERM_OPEN (598//)
+Open windows keep their own settings.
+;
+MSG_TERM_OTHER_GATEWAY (599//)
+The terminal is still connected to another Gateway. Close its windows, then open the terminal again.
+;
+MSG_UPDATE_NOT_UNDONE (600//)
+The update was neither confirmed nor undone
+MSG_PREFS_ROLLBACK_FAILED (601//)
+Not saved; ENV:/ENVARC: may be inconsistent, retry
+MSG_PAIRING_CLEAR_FAILED (602//)
+The pairing was not removed completely: the token or credential file could not be changed. Try again.
+;
+MSG_ERR_PAIRED_TRANSPORT (603//)
+Paired over another transport or certificate, or by an earlier AmiCrab: nothing was sent. Switch TLS and the fingerprint back, or enter a new token for this connection.
+;
+MSG_PAIR_TRANSPORT (604//)
+Pairing: for another transport or an earlier AmiCrab; enter a new token
+;
+MSG_ERR_TOKEN_INVALID (605//)
+The start token for this connection is not valid: nothing was sent. Enter a new token in Settings.
+;
+MSG_ERR_TOKEN_BUSY (606//)
+The token file is in use: nothing was sent or saved. Try again.
+;
+MSG_PREFS_REPAIR_APPLY_FIRST (607//)
+Re-pair: press Use first; this Gateway's settings are not applied
+;
+MSG_ARCHIVE_ASK_OPEN (608//)
+The archive question is still open: answer it first
+;
+MSG_ARCHIVE_CHANGED (609//)
+Not archived: the chat list changed meanwhile; try again
+;
+MSG_PREFS_ASL_OPEN (610//)
+Screen mode requester still open: close it first
+;
+MSG_TERM_GRANT_NOT_SAVED (611//)
+The approval could not be stored on this Amiga; the next terminal will ask for it again.
+;
+MSG_SHOT_NO_IDENTITY (612//)
+No device identity yet: no screenshot can be attached
+;
+MSG_UPDATE_UNAVAILABLE (613//)
+Updates are not available: the update service could not be started
+;
+MSG_UPDATE_OPTIONS_FAILED (614//)
+The update options could not be opened
+;
+MSG_ADOPT_ASK (615//)
+AmiCrab found the pairing of an earlier version for %s.\nIts saved settings name more than one connection for it,\nso nothing was sent with it.\n\nKeep it for the connection set now: %s?
+;
+MSG_ADOPT_BUTTONS (616//)
+Keep pairing|Not now
+;
+MSG_ADOPT_WS (617//)
+ws:// without TLS
+;
+MSG_ADOPT_WSS (618//)
+wss:// with the certificate %s
+;
+MSG_ADOPT_KEPT (619//)
+Pairing kept for this connection
+;
+MSG_ADOPT_FAILED (620//)
+The pairing could not be kept; nothing was sent
+;
+MSG_ADOPT_SAVE_BLOCKED (621//)
+Not saved: a pairing of an earlier version could not be taken over yet (file busy or not writable). Nothing was changed; try again.
+;
+MSG_TREE_FULL (622//)
+List full: %s chats
+;
+MSG_TREE_FULL_COUNT (623//)
+List full: %s of %s chats
+;
+MSG_SPEAKER_USER_UNCONFIRMED (624//)
+You (not confirmed)
+;
+MSG_MENU_UNSENT_TO_INPUT (625//)
+Unsent message to input
+;
+MSG_UNSENT_NONE (626//)
+This chat has no unsent message
+;
+MSG_UNSENT_RESTORED_HELD (627//)
+Unsent message restored; Send sends it, Edit > Unsent message to input edits it
+;
+MSG_UNSENT_UNCONFIRMED (628//)
+Not confirmed before the restart, it may have arrived: never sent again (Edit > Unsent message to input edits it)
+;
+MSG_UNSENT_RESTORED (629//)
+Unsent messages restored: %s
+;
+MSG_UNSENT_RESTORE_KEPT (630//)
+Not every unsent message could be restored now; the rest stays saved for the next start
+;
+MSG_UNSENT_SAVE_FAILED (631//)
+Unsent messages could not be saved (no memory, or T: full or not writable); AmiCrab stays open. Quit again to retry
+;
+MSG_UNSENT_RECORD_STUCK (632//)
+The saved copy of an unsent message could not be updated in T:; it is not sent now. Send retries
 ;

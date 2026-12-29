@@ -58,6 +58,9 @@ oc_json_result oc_json_array_get(
     unsigned int element_index,
     unsigned int *value_index);
 
+/* Whole string or OC_JSON_BUFFER_TOO_SMALL; a decoded U+0000 (\u0000),
+ * which a C string cannot carry, is OC_JSON_INVALID. Output is empty on
+ * either failure. */
 oc_json_result oc_json_copy_string(
     const char *json,
     const oc_json_token *token,

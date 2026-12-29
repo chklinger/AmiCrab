@@ -60,7 +60,17 @@ typedef enum oc_app_menu_action {
     OC_APP_MENU_ABOUT = 2,
     OC_APP_MENU_QUIT = 3,
     OC_APP_MENU_COPY = 4,
-    OC_APP_MENU_PASTE = 5
+    OC_APP_MENU_PASTE = 5,
+    /* Project > Screenshot options (0.9.37). */
+    OC_APP_MENU_SHOT_OPTIONS = 6,
+    /* Project > Check for updates, Update options (0.9.38). */
+    OC_APP_MENU_UPDATE_CHECK = 7,
+    OC_APP_MENU_UPDATE_OPTIONS = 8,
+    /* Project > Gateway terminal ... (1.0.17). */
+    OC_APP_MENU_TERMINAL = 9,
+    /* Edit > Unsent message to input (#122): what Abbrechen did up to
+     * 1.0.23 for a held message. */
+    OC_APP_MENU_UNSENT_TO_INPUT = 10
 } oc_app_menu_action;
 
 /* menu/item are MENUNUM()/ITEMNUM() of one selection. */

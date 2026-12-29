@@ -80,6 +80,19 @@ int main(void)
     expect(role == OC_TRANSCRIPT_ROLE_NORMAL &&
         style == (OC_TRANSCRIPT_STYLE_BOLD | OC_TRANSCRIPT_STYLE_SETCOLOR | 0x0200UL),
         "assistant style is configurable");
+    /* #31: waiting and held own messages are own, after an answer too. */
+    role = oc_transcript_line_style("You (waiting):", OC_TRANSCRIPT_ROLE_NORMAL,
+        &user_style, &assistant_style, &style);
+    expect(role == OC_TRANSCRIPT_ROLE_OWN, "waiting own label is own");
+    role = oc_transcript_line_style("You (not sent, on hold):", OC_TRANSCRIPT_ROLE_NORMAL,
+        &user_style, &assistant_style, &style);
+    expect(role == OC_TRANSCRIPT_ROLE_OWN, "held own label is own");
+    role = oc_transcript_line_style("Assistant (live):", role, &user_style, &assistant_style,
+        &style);
+    expect(role == OC_TRANSCRIPT_ROLE_NORMAL, "live label is normal");
+    role = oc_transcript_line_style(NULL, OC_TRANSCRIPT_ROLE_OWN, &user_style, &assistant_style,
+        &style);
+    expect(role == OC_TRANSCRIPT_ROLE_OWN && style == 0UL, "no line keeps the role");
     if (failures != 0) return 1;
     puts("transcript style tests OK");
     return 0;

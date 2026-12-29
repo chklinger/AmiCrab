@@ -197,6 +197,44 @@ static void test_operator_hello_auth(void)
         "operator hello device token captured");
 }
 
+/* 1.0.17: the terminal connection signs and requests operator.admin with
+   read and write, in the same order; the chat's default stays unchanged. */
+static void test_scoped_terminal_request(void)
+{
+    oc_identity identity;
+    char output[1024];
+    char chat[1024];
+    char payload[OC_CONNECT_AUTH_PAYLOAD_CAPACITY];
+    char device_id[OC_IDENTITY_DEVICE_ID_CAPACITY];
+    unsigned char signature[OC_IDENTITY_SIGNATURE_BYTES];
+    char signature_text[OC_IDENTITY_SIGNATURE_BASE64URL_CAPACITY];
+    make_identity(&identity);
+    expect_true(oc_connect_auth_build_request_scoped(output, sizeof(output), &identity,
+        "test-nonce", "1712345678901", "1", "1.0.17", NULL, "deviceToken", "device-token-x",
+        "operator.read,operator.write,operator.admin",
+        "[\"operator.read\",\"operator.write\",\"operator.admin\"]") == OC_OK,
+        "scoped terminal connect request builds");
+    expect_true(strstr(output, "\"scopes\":[\"operator.read\",\"operator.write\",\"operator.admin\"],\"auth\":{\"deviceToken\":\"device-token-x\"}") != NULL,
+        "scoped request carries the admin scope set and the device token");
+    expect_true(oc_identity_device_id(&identity, device_id, sizeof(device_id)) == OC_IDENTITY_OK &&
+        oc_build_device_auth_payload_v3(payload, sizeof(payload), device_id,
+        "operator.read,operator.write,operator.admin", "1712345678901", "device-token-x", "test-nonce") == OC_OK &&
+        oc_identity_sign(&identity, (const unsigned char *)payload, strlen(payload), signature) == OC_IDENTITY_OK &&
+        oc_identity_signature_base64url(signature, signature_text, sizeof(signature_text)) == OC_IDENTITY_OK,
+        "reference admin payload signs");
+    expect_true(strstr(output, signature_text) != NULL, "scoped signature covers the admin scope list");
+    expect_true(oc_connect_auth_build_request_with_field(chat, sizeof(chat), &identity,
+        "test-nonce", "1712345678901", "1", "1.0.17", NULL, "deviceToken", "device-token-x") == OC_OK &&
+        strstr(chat, "\"scopes\":[\"operator.read\",\"operator.write\"],") != NULL &&
+        strstr(chat, "operator.admin") == NULL, "the chat request never asks for operator.admin");
+    expect_true(oc_connect_auth_build_request_scoped(output, sizeof(output), &identity,
+        "test-nonce", "1712345678901", "1", "1.0.17", NULL, "deviceToken", "x", NULL, "[]") ==
+        OC_INVALID_ARGUMENT, "scoped request without scopes is refused");
+    expect_true(oc_connect_auth_build_request_scoped(output, sizeof(output), &identity,
+        "test-nonce", "1712345678901", "1", "1.0.17", NULL, "deviceToken", "x", "a", "a") ==
+        OC_INVALID_ARGUMENT, "scoped request with a non-array is refused");
+}
+
 int main(void)
 {
     make_expected_request();
@@ -206,6 +244,7 @@ int main(void)
     test_short_buffers();
     test_invalid_arguments();
     test_operator_hello_auth();
+    test_scoped_terminal_request();
     if (failures != 0) {
         fprintf(stderr, "%d connect auth test failure(s)\n", failures);
         return 1;

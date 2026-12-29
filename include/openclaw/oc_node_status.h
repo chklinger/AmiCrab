@@ -164,8 +164,18 @@ oc_node_action oc_node_control_click(
 void oc_node_control_launch_failed(oc_node_control *control);
 
 /*
+ * (#113) The control's time base: whole seconds of a DateStamp (days since
+ * 1978, minute of the day, 1/50 s tick). Counted in seconds directly, so
+ * it does not jump like days * 4320000 + ... in 32 bits does (about every
+ * 994 days, next on 2026-12-30 16:43:46); in 32 bits it lasts until 2114.
+ */
+unsigned long oc_node_clock_seconds(unsigned long days, unsigned long minute, unsigned long tick);
+
+/*
  * Periodic check with a fresh snapshot: completes transitions, starts the
  * node once a restart's stop finished, and turns timeouts into results.
+ * (#113) A `now` before the phase's start (the clock was set back) starts
+ * the phase's time again from `now`, so its limit still ends in real time.
  */
 oc_node_action oc_node_control_tick(
     oc_node_control *control,

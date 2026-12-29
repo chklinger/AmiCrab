@@ -5,6 +5,7 @@
 
 #include "openclaw/oc_device_name.h"
 #include "openclaw/oc_screen_mode.h"
+#include "openclaw/oc_shot.h"
 #include "openclaw/oc_tls.h"
 
 /*
@@ -29,13 +30,26 @@
  *   WINDOW=120,40,760,450
  *   SCREEN=CUSTOM
  *   SCREENMODE=0x00029004,800,600,8
+ *   SHOT=SCREEN              (SCREEN, WINDOW or RECT)
+ *   SHOTDELAY=0              (seconds, 0..30)
+ *   SHOTHIDE=0
+ *   HOTKEYON=1               (all screenshot hotkeys)
+ *   HOTKEY=ctrl alt s        (rectangle; a Commodities input description)
+ *   HOTKEYSCREEN=ctrl alt f  (whole screen, 0.9.37)
+ *   HOTKEYWINDOW=ctrl alt w  (active window, 0.9.37; an empty value
+ *                            switches one key off)
+ *   TERMLINES=1000           (terminal scrollback: 256, 1000, 5000 or
+ *                            10000 lines, 1.0.19)
+ *   TERMCOLOURS=WORKBENCH    (terminal colours: WORKBENCH, LIGHT, DARK)
  * Unknown keys are ignored on load; saving rewrites the whole file.
  * WINDOW= is the Workbench window box only; the own screen always gets a
  * full-screen window and never changes it. A malformed SCREEN or
  * SCREENMODE line does not discard the other settings: a bad SCREEN line
  * means the Workbench, a bad SCREENMODE line leaves no mode (the start
  * then falls back to the Workbench with a reason), and screen_ignored
- * reports either.
+ * reports either. The screenshot lines are lenient too: a value that is
+ * not understood keeps its default (oc_shot_options_defaults); so do the
+ * terminal lines.
  * device_name is not part of this file: it lives as DEVICENAME= in
  * OpenClawNode.prefs, which chat and node share (oc_config_amiga).
  */
@@ -55,6 +69,10 @@
 #define OC_CONFIG_ERROR_CAPACITY 128U
 #define OC_CONFIG_DEFAULT_USER_RGB 0x00B020UL
 #define OC_CONFIG_DEFAULT_ASSISTANT_RGB 0x000000UL
+/* Terminal scrollback choices and colours (1.0.19). */
+#define OC_CONFIG_TERM_LINE_CHOICES 4U
+#define OC_CONFIG_TERM_LINES_DEFAULT 1000U
+#define OC_CONFIG_TERM_COLOURS 3U
 
 typedef enum oc_config_result {
     OC_CONFIG_OK = 0,
@@ -69,6 +87,12 @@ typedef struct oc_config_profile {
     unsigned int port;
     int tls;
     char tls_fingerprint[OC_TLS_FINGERPRINT_CAPACITY];
+    /* Slot of its credential, token and terminal-grant files
+     * (oc_config_path_suffix), < OC_CONFIG_PROFILES_MAX and unique in the
+     * list (#5). It stays with the profile when one before it is removed;
+     * saved as GATEWAYn.FILES only when it differs from the position, so a
+     * file without that key keeps the positional names of earlier versions. */
+    unsigned int file_slot;
 } oc_config_profile;
 
 typedef struct oc_app_config {
@@ -105,8 +129,23 @@ typedef struct oc_app_config {
     /* Load diagnostics only (never written): a malformed screen line was
      * dropped and the Workbench is used. */
     int screen_ignored;
+    /* Editing state only (never written or read, 0 after load): one bit per
+     * file slot of a profile oc_config_remove_profile took out of this copy
+     * since it was loaded. Its pending one-shot token must not reach the
+     * profile that gets the slot next (oc_app_token_plan_edit). */
+    unsigned int retired_files;
+    /* Screenshots (oc_shot.h): what the Screenshot requester last used and
+     * the global hotkey. */
+    oc_shot_options shot;
     /* Optional Geraetename (native charset, "" = none); see oc_device_name. */
     char device_name[OC_DEVICE_NAME_CAPACITY];
+    /* Gateway terminal windows (1.0.19): most lines of scrollback (one of
+     * oc_config_term_lines_choice) and colours (oc_term_scheme: 0
+     * Workbench, 1 Light, 2 Dark). Since 1.0.20 the defaults of new
+     * terminal windows, set on the Terminal page of Settings only (a
+     * window's own Settings menu never changes them). */
+    unsigned int term_lines;
+    unsigned int term_colours;
 } oc_app_config;
 
 /* One empty "Standard" profile; the host stays empty until configured. */
@@ -152,6 +191,12 @@ oc_config_result oc_config_gateway_id(
     char *output,
     size_t capacity);
 
+/* The same for any profile (OC_CONFIG_INVALID_VALUE without a host). */
+oc_config_result oc_config_profile_gateway_id(
+    const oc_config_profile *profile,
+    char *output,
+    size_t capacity);
+
 /*
  * Credential/token file suffix of a profile slot: "" for slot 0 (the
  * 0.6.x names, so an upgrade keeps its pairing), ".2".. for later slots.
@@ -161,9 +206,14 @@ oc_config_result oc_config_path_suffix(
     char *output,
     size_t capacity);
 
-/* Profile list editing used by the GUI. */
+/* Profile list editing used by the GUI. A new profile gets the lowest file
+ * slot no profile uses, preferring one not retired in this copy; removing
+ * one keeps the file slots of the others and retires its own. */
 int oc_config_add_profile(oc_app_config *config);
 int oc_config_remove_profile(oc_app_config *config, unsigned int slot);
+
+/* Bit mask of the file slots the profiles of config use. */
+unsigned int oc_config_file_slots_used(const oc_app_config *config);
 
 /*
  * Line editor for key=value preference files such as OpenClawNode.prefs:
@@ -178,6 +228,63 @@ oc_config_result oc_config_set_prefs_line(
     const char *value,
     char *output,
     size_t capacity);
+
+/*
+ * OpenClawNode.prefs text (text may be NULL) with EXEC and DEVICENAME set
+ * and, for a configured profile, the node's endpoint: HOST, PORT, TLS and
+ * TLSFINGERPRINT. An unconfigured profile (empty host) leaves the endpoint
+ * lines as they are. Every other line is kept byte for byte. scratch has
+ * the same capacity as output and must differ from it; text may be
+ * scratch but not output. OC_CONFIG_INVALID_ARGUMENT for a bad mode, name
+ * or buffer, OC_CONFIG_INVALID_VALUE for a bad endpoint.
+ */
+oc_config_result oc_config_node_prefs_update(
+    const char *text,
+    size_t length,
+    const oc_config_profile *profile,
+    const char *mode,
+    const char *device_name,
+    char *output,
+    char *scratch,
+    size_t capacity);
+
+/*
+ * Apply in the Screenshot options (0.9.37): the SHOT=, SHOTDELAY= and
+ * SHOTHIDE= lines of an existing settings text (text may be NULL) set to
+ * shot's mode, delay and hide, every other line kept byte for byte
+ * (oc_config_set_prefs_line), so nothing else a user or another version
+ * keeps there changes.
+ */
+oc_config_result oc_config_set_shot_defaults(
+    const char *text,
+    size_t length,
+    const oc_shot_options *shot,
+    char *output,
+    size_t capacity);
+
+/* The scrollback choices 0..OC_CONFIG_TERM_LINE_CHOICES-1 (256, 1000,
+ * 5000, 10000) and the index of a line count (-1: not a choice). */
+unsigned int oc_config_term_lines_choice(unsigned int index);
+int oc_config_term_lines_index(unsigned int lines);
+/* TERMCOLOURS= value of a colours number. */
+const char *oc_config_term_colour_name(unsigned int colours);
+
+/*
+ * Quitting (1.0.20): only the WINDOW= line of an existing settings text
+ * set to config's window box, every other line kept byte for byte, so a
+ * quit never turns what "Use" put in ENV: into saved settings in ENVARC:.
+ * OC_CONFIG_INVALID_VALUE when config has no box (width or height 0).
+ */
+oc_config_result oc_config_set_window_box(
+    const char *text,
+    size_t length,
+    const oc_app_config *config,
+    char *output,
+    size_t capacity);
+
+/* #117: 1 when AmiCrab 1.0.20 would have accepted text as its settings
+ * (this parser, and the option lines it still refused then). */
+int oc_config_v20_accepts(const char *text, size_t length);
 
 /* First "KEY=" value, trimmed of CR/LF; OC_CONFIG_INVALID_VALUE when absent. */
 oc_config_result oc_config_get_prefs_line(

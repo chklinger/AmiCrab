@@ -61,6 +61,82 @@ void oc_app_prefs_follow_of(const char *old_session, const char *old_gateway,
 int oc_app_prefs_node_token_wanted(int have_token, int token_written, const char *node_token_path,
     int node_credentials_exist);
 
+/*
+ * The pending one-shot chat tokens of the file slots (oc_token_file.h,
+ * #4/#5). Each slot file binds its tokens to Gateways; what Benutzen and
+ * Speichern do with them:
+ *
+ *  - When the list is loaded, an unbound token (older file, installer) is
+ *    bound to the Gateway of the profile using its slot; one in a slot no
+ *    profile uses is bound to no Gateway (it stays, unused). A profile
+ *    without a Gateway yet keeps it unbound: it is meant for the Gateway
+ *    entered next (the first pairing).
+ *  - Before an edit is adopted, the unbound token of a slot whose owner
+ *    leaves (profile removed, slot newly taken) or whose Gateway changes
+ *    is bound to the Gateway it had (or to none): it can only reach that
+ *    Gateway again, also when a reboot brings back the ENVARC: list.
+ *    Nothing is deleted by Benutzen.
+ *  - Once Speichern has written the list to ENVARC: and ENV:, each used
+ *    slot keeps only its Gateway's entry (and an unbound one with no
+ *    binding still pending), unused slots lose their file.
+ * The plan is kept by the window until every step was done, so a failed
+ * write is redone by the next Benutzen/Speichern, not recomputed from the
+ * already adopted model.
+ */
+typedef enum oc_app_token_action {
+    OC_APP_TOKEN_KEEP = 0,
+    /* Bind an unbound token to owner. */
+    OC_APP_TOKEN_BIND = 1,
+    /* Bind an unbound token to no Gateway (OC_TOKEN_FILE_ORPHAN). */
+    OC_APP_TOKEN_ORPHAN = 2
+} oc_app_token_action;
+
+typedef struct oc_app_token_plan {
+    unsigned char action[OC_CONFIG_PROFILES_MAX];
+    char owner[OC_CONFIG_PROFILES_MAX][OC_TOKEN_BINDING_CAPACITY];
+} oc_app_token_plan;
+
+/* The token binding (oc_token_binding_of: host, port, transport and pin)
+ * of each used file slot ("" = a profile without one). */
+typedef struct oc_app_token_owners {
+    unsigned int used;
+    char gateway[OC_CONFIG_PROFILES_MAX][OC_TOKEN_BINDING_CAPACITY];
+} oc_app_token_owners;
+
+/* A profile's token binding, and the active profile's; 0 (output "")
+ * without one. A token is written, read and consumed only for its exact
+ * binding: another address, port, transport or certificate pin is another
+ * Gateway (#5). */
+int oc_app_profile_token_binding(const oc_config_profile *profile, char *output,
+    size_t capacity);
+int oc_app_settings_token_binding(const oc_app_config *config, char *output, size_t capacity);
+/* oc_token_binding_of for the window (which keeps oc_token_file.h out of
+ * its headers: amake's name budget). */
+int oc_app_token_binding(const char *host, unsigned int port, int tls, const char *fingerprint,
+    char *output, size_t capacity);
+
+void oc_app_token_owners_of(const oc_app_config *config, oc_app_token_owners *owners);
+
+/* The list as loaded. */
+void oc_app_token_plan_loaded(const oc_app_config *config, oc_app_token_plan *plan);
+
+/* current is about to be replaced by edited (before adopt_prefs). */
+void oc_app_token_plan_edit(const oc_app_config *current, const oc_app_config *edited,
+    oc_app_token_plan *plan);
+
+/* next joins pending: a slot with a step still pending keeps it (it was
+ * planned against the files' real owner). */
+void oc_app_token_plan_merge(oc_app_token_plan *pending, const oc_app_token_plan *next);
+
+/* Whether Speichern's pruning keeps slot's unbound token. */
+int oc_app_token_keep_unbound(const oc_app_token_plan *pending, unsigned int slot);
+
+/* Whether a typed token may be written now (#4): only once the list naming
+ * its slot was written (else the slot could belong to another profile after
+ * a restart) and only with a Gateway to bind it to. Otherwise it goes back
+ * into the window for the next try. */
+int oc_app_prefs_token_writable(int list_saved, const char *binding);
+
 /* The first failed write's status text id (Companion.prefs, the chat's
  * token, OpenClawNode.prefs), or 0 when all were written. */
 unsigned long oc_app_prefs_write_failure(int saved, int token_saved, int node_saved);
@@ -80,6 +156,11 @@ typedef struct oc_app_prefs_outcome {
 } oc_app_prefs_outcome;
 
 void oc_app_prefs_report(char *output, size_t capacity, const oc_app_prefs_outcome *outcome);
+
+/* The outcome claims only what was written: no stored token that was not,
+ * no new name or link mode when OpenClawNode.prefs was not written (the
+ * window keeps showing the mode in the file, #4). */
+void oc_app_prefs_settle(oc_app_prefs_outcome *outcome, int token_saved, int node_saved);
 
 /* Pairing summary of a connection: no Gateway, the stored credential's
  * state (paired with a device token, pending), none, another Gateway's,

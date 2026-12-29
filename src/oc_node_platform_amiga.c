@@ -11,21 +11,22 @@
 #include <proto/exec.h>
 #include <proto/graphics.h>
 #include <proto/intuition.h>
-/* The vbcc target ships the inline prototypes only. */
-#define CLIB_CYBERGRAPHICS_PROTOS_H 1
-#include <proto/cybergraphics.h>
 #include <exec/memory.h>
 #include <utility/tagitem.h>
+#include <devices/timer.h>
+/* The run clock opens timer.device by itself, under its own base name. */
+#define TimerBase oc_node_run_timer_base
+#include <proto/timer.h>
 
 #include "openclaw/oc_base64.h"
 #include "openclaw/oc_buffer.h"
 #include "openclaw/oc_node_platform_amiga.h"
-#include "openclaw/oc_png.h"
 #include "openclaw/oc_update_amiga.h"
 #include "openclaw/oc_version.h"
 
 struct IntuitionBase *IntuitionBase = NULL;
 struct GfxBase *GfxBase = NULL;
+struct Device *oc_node_run_timer_base = NULL;
 
 static int write_text(char *out, size_t cap, size_t *len, const char *text)
 {
@@ -60,7 +61,7 @@ static int amiga_device_status(void *user, char *out, size_t cap, size_t *len)
     return write_text(out, cap, len, "{\"ready\":true}");
 }
 
-static int amiga_list_dir(void *user, const char *path, char *out, size_t cap, size_t *len)
+static int amiga_list_dir(void *user, const char *path, char *out, size_t cap, size_t *len, int *truncated)
 {
     BPTR lock;
     struct FileInfoBlock *fib;
@@ -68,6 +69,8 @@ static int amiga_list_dir(void *user, const char *path, char *out, size_t cap, s
     int first;
     int error;
     (void)user;
+    *truncated = 0;
+    if (cap < 3U) return ERROR_NO_FREE_STORE;
     lock = Lock((STRPTR)path, ACCESS_READ);
     if (lock == 0) return (int)IoErr();
     fib = (struct FileInfoBlock *)AllocDosObject(DOS_FIB, NULL);
@@ -81,21 +84,34 @@ static int amiga_list_dir(void *user, const char *path, char *out, size_t cap, s
         UnLock(lock);
         return error != 0 ? error : ERROR_OBJECT_WRONG_TYPE;
     }
-    oc_buffer_init(&buffer, out, cap);
+    /* One byte stays free for the closing bracket. */
+    oc_buffer_init(&buffer, out, cap - 1U);
     oc_buffer_append_char(&buffer, '[');
     first = 1;
+    error = ERROR_NO_MORE_ENTRIES;
     while (ExNext(lock, fib)) {
+        size_t mark;
+        mark = buffer.length;
         if (!first) oc_buffer_append_char(&buffer, ',');
         oc_buffer_append_json_string(&buffer, fib->fib_FileName);
+        if (buffer.failed) {
+            /* A big drawer: end after the last whole entry and say so,
+             * instead of failing or cutting a name (C-M2). */
+            buffer.failed = 0;
+            buffer.length = mark;
+            out[mark] = '\0';
+            *truncated = 1;
+            break;
+        }
         first = 0;
     }
-    error = (int)IoErr();
-    oc_buffer_append_char(&buffer, ']');
+    if (!*truncated) error = (int)IoErr();
     FreeDosObject(DOS_FIB, fib);
     UnLock(lock);
-    if (error != ERROR_NO_MORE_ENTRIES || !oc_buffer_finish(&buffer))
-        return error != ERROR_NO_MORE_ENTRIES ? error : ERROR_NO_FREE_STORE;
-    *len = buffer.length;
+    if (error != ERROR_NO_MORE_ENTRIES) return error;
+    out[buffer.length] = ']';
+    out[buffer.length + 1U] = '\0';
+    *len = buffer.length + 1U;
     return 0;
 }
 
@@ -186,6 +202,12 @@ static int amiga_app_update(void *user, const oc_update_manifest *manifest, char
     oc_node_platform_amiga *platform;
     oc_update_ops ops;
     platform = (oc_node_platform_amiga *)user;
+    /* (#97) Refused before the first file changes: the restart could not
+     * repeat every start argument in its place. */
+    if (oc_update_refuse_restart(manifest, platform->restart_refused, detail, cap)) {
+        if (error_code != NULL) *error_code = 0;
+        return (int)OC_UPDATE_PREPARE_FAILED;
+    }
     oc_update_amiga_ops(&ops);
     return (int)oc_update_apply(&ops, platform->install_dir, manifest, detail, cap, error_code);
 }
@@ -228,65 +250,662 @@ static int amiga_which(void *user, const char *name, char *out, size_t cap, size
     return write_text(out, cap, len, candidate);
 }
 
+/* ------------------------------------------------------------ system.run */
+
 /*
- * Runs one command line through the user shell with NIL: input and output
- * captured in a T: file. The handles are opened here (SYS_InName and
- * SYS_OutName exist only from dos.library V47) and closed after the
- * synchronous run; the shell does not close caller-owned streams.
+ * system.run without an unbounded wait (C-H2). The command line goes into a
+ * three-line script run asynchronously by a background shell:
+ *
+ *     FailAt 2147483647
+ *     Stack 32768
+ *     <command line>
+ *     Echo >T:OpenClaw-Run-<n>.rc $RC
+ *
+ * (oc_ni_run_script). The node worker has no CLI to inherit a default
+ * stack from, so both the shell process (NP_StackSize) and the command
+ * (the Stack line) get OC_NI_RUN_STACK_BYTES explicitly (#50). A cwd is
+ * entered for SystemTagList only (CurrentDir), which gives the shell a
+ * DupLock of it; the node's own directory is restored at once (#51).
+ *
+ * so the node keeps serving its connection, sees the command's return code
+ * in the .rc record, and finds the child by its output handle. On expiry,
+ * cancellation or a lost connection it sends CTRL-C and CTRL-D to that
+ * shell and waits at most OC_NI_RUN_BREAK_GRACE_MS more.
+ *
+ * Nothing the child may still use is freed or removed without evidence
+ * that it ended (H1): the child was seen (or wrote its record), can no
+ * longer be found, and its output handle is released - with SYS_Asynch the
+ * shell closes that handle when it ends, and until then the T: output file
+ * cannot be locked exclusively. Otherwise the start string, script, output
+ * and record stay with the child (oc_node_run_left), the number is never
+ * reused, and a later run frees them once the evidence is there.
  */
-static int amiga_run(void *user, const char *command_line, char *out, size_t cap, size_t *len, long *exit_code)
+
+static unsigned long platform_datestamp_ms(void)
+{
+    struct DateStamp stamp;
+    DateStamp(&stamp);
+    return (unsigned long)stamp.ds_Days * 86400000UL +
+        (unsigned long)stamp.ds_Minute * 60000UL +
+        (unsigned long)stamp.ds_Tick * 20UL;
+}
+
+/*
+ * Monotonic milliseconds since the run started (M4): the E-clock of
+ * timer.device, opened just for this run under its own base name, summed
+ * up per reading so it never goes back and never wraps within a run.
+ * DateStamp, which jumps when the clock is set, is the fallback when
+ * timer.device cannot be opened (a jump then only ends the wait early).
+ */
+typedef struct amiga_run_clock {
+    struct MsgPort *port;
+    struct timerequest *request;
+    int device_open;
+    int open;              /* E-clock readings are used */
+    ULONG frequency;
+    ULONG last_lo;
+    ULONG pending_ticks;   /* < frequency */
+    unsigned long ms;      /* whole seconds so far, in ms */
+    unsigned long start_ms;
+} amiga_run_clock;
+
+static void amiga_run_clock_open(amiga_run_clock *clock)
+{
+    struct EClockVal value;
+    memset(clock, 0, sizeof(*clock));
+    clock->start_ms = platform_datestamp_ms();
+    clock->port = CreateMsgPort();
+    if (clock->port == NULL) return;
+    clock->request = (struct timerequest *)CreateIORequest(clock->port, (LONG)sizeof(struct timerequest));
+    if (clock->request == NULL) {
+        DeleteMsgPort(clock->port);
+        clock->port = NULL;
+        return;
+    }
+    if (OpenDevice((STRPTR)TIMERNAME, UNIT_ECLOCK, (struct IORequest *)clock->request, 0UL) != 0L) {
+        DeleteIORequest((struct IORequest *)clock->request);
+        DeleteMsgPort(clock->port);
+        clock->request = NULL;
+        clock->port = NULL;
+        return;
+    }
+    clock->device_open = 1;
+    oc_node_run_timer_base = clock->request->tr_node.io_Device;
+    clock->frequency = ReadEClock(&value);
+    clock->last_lo = value.ev_lo;
+    clock->open = 1;
+    /* pending * 1000 must fit 32 bits; classic E-clocks are ~0.7 MHz. */
+    if (clock->frequency == 0UL || clock->frequency > 4000000UL) clock->open = 0;
+}
+
+static unsigned long amiga_run_clock_ms(amiga_run_clock *clock)
+{
+    struct EClockVal value;
+    ULONG delta;
+    if (!clock->open) return platform_datestamp_ms() - clock->start_ms;
+    (void)ReadEClock(&value);
+    /* Readings are at most a few seconds apart, far below a low-word wrap. */
+    delta = value.ev_lo - clock->last_lo;
+    clock->last_lo = value.ev_lo;
+    clock->ms += (unsigned long)(delta / clock->frequency) * 1000UL;
+    clock->pending_ticks += delta % clock->frequency;
+    if (clock->pending_ticks >= clock->frequency) {
+        clock->pending_ticks -= clock->frequency;
+        clock->ms += 1000UL;
+    }
+    return clock->ms + (unsigned long)(clock->pending_ticks * 1000UL / clock->frequency);
+}
+
+static void amiga_run_clock_close(amiga_run_clock *clock)
+{
+    if (clock->request != NULL) {
+        /* E-clock unit: only the base was used, no request is pending. */
+        if (clock->device_open) CloseDevice((struct IORequest *)clock->request);
+        DeleteIORequest((struct IORequest *)clock->request);
+    }
+    if (clock->port != NULL) DeleteMsgPort(clock->port);
+    oc_node_run_timer_base = NULL;
+    memset(clock, 0, sizeof(*clock));
+}
+
+typedef struct amiga_run_child {
+    BPTR output;                  /* compared only, never used after the start */
+    struct MsgPort *output_type;  /* fh_Type/fh_Arg1 of that handle, taken */
+    LONG output_arg1;             /* while it was still ours; compared only */
+    struct Process *process;      /* NULL until adopted */
+    ULONG cli_number;
+    struct Process *candidate;    /* last snapshot */
+    ULONG candidate_cli;
+} amiga_run_child;
+
+typedef struct amiga_run_ctx {
+    oc_node_platform_amiga *platform;
+    amiga_run_child child;
+    amiga_run_clock *clock;       /* NULL while reaping */
+    const char *output_path;
+    const char *rc_path;
+} amiga_run_ctx;
+
+/*
+ * Under Forbid only. A CLI process is the run's child only if its standard
+ * output is the run's handle and that handle still has the identity it had
+ * at the start (M1). A process whose cli_StandardOutput equals the handle
+ * holds a live FileHandle there, so reading its fields is safe.
+ */
+static int amiga_run_is_child(const amiga_run_child *child, struct Process *process)
+{
+    struct CommandLineInterface *cli;
+    struct FileHandle *handle;
+    if (process == NULL || process->pr_CLI == 0 || child->output == 0) return 0;
+    cli = (struct CommandLineInterface *)BADDR(process->pr_CLI);
+    if (cli->cli_StandardOutput != child->output) return 0;
+    handle = (struct FileHandle *)BADDR(child->output);
+    return handle->fh_Type == child->output_type && handle->fh_Arg1 == child->output_arg1;
+}
+
+/*
+ * Candidate snapshot under Forbid: the adopted child at its CLI number, or
+ * (not adopted yet) any CLI with the run's handle. FindCliProc/MaxCli are
+ * the only DOS calls here; their autodocs ask for Forbid. No I/O.
+ */
+static int amiga_run_snapshot(void *user)
+{
+    amiga_run_child *child;
+    ULONG count;
+    ULONG number;
+    int found;
+    child = &((amiga_run_ctx *)user)->child;
+    child->candidate = NULL;
+    child->candidate_cli = 0UL;
+    found = 0;
+    Forbid();
+    if (child->process != NULL) {
+        struct Process *process;
+        process = FindCliProc(child->cli_number);
+        if (process == child->process && amiga_run_is_child(child, process)) {
+            child->candidate = process;
+            child->candidate_cli = child->cli_number;
+            found = 1;
+        }
+    } else {
+        count = MaxCli();
+        for (number = 1UL; number <= count; number++) {
+            struct Process *process;
+            process = FindCliProc(number);
+            if (!amiga_run_is_child(child, process)) continue;
+            child->candidate = process;
+            child->candidate_cli = number;
+            found = 1;
+            break;
+        }
+    }
+    Permit();
+    return found;
+}
+
+/* Outside Forbid: is the run's output still held (by the child)? */
+static oc_ni_run_output amiga_run_output(void *user)
+{
+    BPTR lock;
+    LONG error;
+    lock = Lock((STRPTR)((amiga_run_ctx *)user)->output_path, EXCLUSIVE_LOCK);
+    if (lock != 0) {
+        UnLock(lock);
+        return oc_ni_run_output_from_lock(1, 0L);
+    }
+    error = IoErr();
+    return oc_ni_run_output_from_lock(0, (long)error);
+}
+
+static void amiga_run_adopt(void *user)
+{
+    amiga_run_child *child;
+    child = &((amiga_run_ctx *)user)->child;
+    child->process = child->candidate;
+    child->cli_number = child->candidate_cli;
+}
+
+/* The candidate again, in the same Forbid as the signal (M1). */
+static int amiga_run_signal(void *user)
+{
+    amiga_run_child *child;
+    int sent;
+    child = &((amiga_run_ctx *)user)->child;
+    sent = 0;
+    Forbid();
+    if (child->candidate != NULL) {
+        struct Process *process;
+        process = FindCliProc(child->candidate_cli);
+        if (process == child->candidate && amiga_run_is_child(child, process)) {
+            Signal(&process->pr_Task, SIGBREAKF_CTRL_C | SIGBREAKF_CTRL_D);
+            sent = 1;
+        }
+    }
+    Permit();
+    return sent;
+}
+
+/* Waits about wait_ms through the session hook (pings) or by sleeping. */
+static int amiga_run_wait(oc_node_platform_amiga *platform, unsigned long wait_ms)
+{
+    if (platform->run_poll != NULL) return platform->run_poll(platform->run_poll_user, wait_ms);
+    Delay((LONG)(wait_ms / 20UL) > 0L ? (LONG)(wait_ms / 20UL) : 1L);
+    return 0;
+}
+
+static int amiga_run_probe_wait(void *user, unsigned long wait_ms)
+{
+    return amiga_run_wait(((amiga_run_ctx *)user)->platform, wait_ms);
+}
+
+static unsigned long amiga_run_probe_now(void *user)
+{
+    amiga_run_ctx *ctx;
+    ctx = (amiga_run_ctx *)user;
+    return ctx->clock != NULL ? amiga_run_clock_ms(ctx->clock) : platform_datestamp_ms();
+}
+
+/* 1 when the .rc record is complete ("<number>\n"); stores the number. */
+static int amiga_run_read_rc(const char *path, int *has_code, long *code)
+{
+    BPTR file;
+    char text[16];
+    LONG got;
+    LONG value;
+    LONG used;
+    LONG i;
+    if (path == NULL || path[0] == '\0') return 0;
+    file = Open((STRPTR)path, MODE_OLDFILE);
+    if (file == 0) return 0;
+    got = Read(file, text, (LONG)sizeof(text) - 1L);
+    Close(file);
+    if (got <= 0L) return 0;
+    text[got] = '\0';
+    for (i = 0L; i < got && text[i] != '\n'; i++) {}
+    if (i == got) return 0;
+    text[i] = '\0';
+    used = StrToLong((STRPTR)text, &value);
+    *has_code = used > 0L;
+    *code = used > 0L ? (long)value : 0L;
+    return 1;
+}
+
+static int amiga_run_probe_rc(void *user, int *has_code, long *code)
+{
+    return amiga_run_read_rc(((amiga_run_ctx *)user)->rc_path, has_code, code);
+}
+
+static void amiga_run_probe_init(oc_ni_run_probe *probe, amiga_run_ctx *ctx)
+{
+    probe->user = ctx;
+    probe->snapshot = amiga_run_snapshot;
+    probe->output = amiga_run_output;
+    probe->adopt = amiga_run_adopt;
+    probe->signal = amiga_run_signal;
+    probe->wait = amiga_run_probe_wait;
+    probe->now_ms = amiga_run_probe_now;
+    probe->read_rc = amiga_run_probe_rc;
+}
+
+static void amiga_run_name(char *out, size_t cap, unsigned long number, const char *suffix)
+{
+    oc_buffer buffer;
+    oc_buffer_init(&buffer, out, cap);
+    oc_buffer_append_text(&buffer, "T:OpenClaw-Run-");
+    oc_buffer_append_ulong(&buffer, number);
+    oc_buffer_append_text(&buffer, suffix);
+    if (!oc_buffer_finish(&buffer)) out[0] = '\0';
+}
+
+static const char *const amiga_run_suffixes[3] = { ".sh", ".out", ".rc" };
+
+/* A number is free only when no kept run holds it and none of its three
+ * files exists: nothing is deleted to make room. Any other lock error
+ * (T: missing, ...) is reported as it is (L3). */
+static oc_ni_run_name_state amiga_run_number_state(const oc_node_platform_amiga *platform,
+    unsigned long number, LONG *error)
+{
+    char path[48];
+    unsigned int i;
+    for (i = 0U; i < OC_NODE_RUNS_LEFT_MAX; i++)
+        if (platform->runs_left[i].in_use && platform->runs_left[i].number == number) return OC_NI_RUN_NAME_TAKEN;
+    for (i = 0U; i < 3U; i++) {
+        BPTR lock;
+        LONG code;
+        oc_ni_run_name_state state;
+        amiga_run_name(path, sizeof(path), number, amiga_run_suffixes[i]);
+        if (path[0] == '\0') {
+            *error = ERROR_LINE_TOO_LONG;
+            return OC_NI_RUN_NAME_ERROR;
+        }
+        lock = Lock((STRPTR)path, SHARED_LOCK);
+        code = lock != 0 ? 0L : IoErr();
+        if (lock != 0) UnLock(lock);
+        state = oc_ni_run_name_from_lock(lock != 0, (long)code);
+        if (state == OC_NI_RUN_NAME_ERROR) *error = code != 0L ? code : ERROR_OBJECT_IN_USE;
+        if (state != OC_NI_RUN_NAME_FREE) return state;
+    }
+    return OC_NI_RUN_NAME_FREE;
+}
+
+static void amiga_run_delete_set(unsigned long number)
+{
+    char path[48];
+    unsigned int i;
+    for (i = 0U; i < 3U; i++) {
+        amiga_run_name(path, sizeof(path), number, amiga_run_suffixes[i]);
+        if (path[0] != '\0') (void)DeleteFile((STRPTR)path);
+    }
+}
+
+/* Leaves a run's resources to its child; tracked for a later reap. */
+static void amiga_run_leave(oc_node_platform_amiga *platform, unsigned long number,
+    const amiga_run_child *child, int seen, char *start_command)
+{
+    unsigned int i;
+    platform->runs_abandoned++;
+    for (i = 0U; i < OC_NODE_RUNS_LEFT_MAX; i++) {
+        oc_node_run_left *left;
+        left = &platform->runs_left[i];
+        if (left->in_use) continue;
+        left->in_use = 1;
+        left->seen = seen;
+        left->number = number;
+        left->process = child->process;
+        left->cli_number = (unsigned long)child->cli_number;
+        left->output = (long)child->output;
+        left->output_type = child->output_type;
+        left->output_arg1 = (long)child->output_arg1;
+        left->start_command = start_command;
+        return;
+    }
+    /* No free entry: never freed, never removed; run_counter moves on. */
+}
+
+/*
+ * Frees what earlier children left, but only on evidence of their end
+ * (H1): no candidate - for a child only known by its record (process
+ * NULL) no CLI with its handle and identity - and then its output
+ * released. A stale match only keeps the entry; nothing is signalled.
+ */
+static void amiga_run_reap(oc_node_platform_amiga *platform)
+{
+    unsigned int i;
+    for (i = 0U; i < OC_NODE_RUNS_LEFT_MAX; i++) {
+        oc_node_run_left *left;
+        amiga_run_ctx ctx;
+        oc_ni_run_probe probe;
+        char output_path[48];
+        left = &platform->runs_left[i];
+        if (!left->in_use || !left->seen) continue;
+        amiga_run_name(output_path, sizeof(output_path), left->number, ".out");
+        if (output_path[0] == '\0') continue;
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.platform = platform;
+        ctx.output_path = output_path;
+        ctx.rc_path = "";
+        ctx.child.output = (BPTR)left->output;
+        ctx.child.output_type = (struct MsgPort *)left->output_type;
+        ctx.child.output_arg1 = (LONG)left->output_arg1;
+        ctx.child.process = (struct Process *)left->process;
+        ctx.child.cli_number = (ULONG)left->cli_number;
+        amiga_run_probe_init(&probe, &ctx);
+        if (!oc_ni_run_end_confirmed(&probe)) continue;
+        FreeVec(left->start_command);
+        amiga_run_delete_set(left->number);
+        memset(left, 0, sizeof(*left));
+        platform->runs_reaped++;
+    }
+}
+
+#define AMIGA_RUN_NAME_ATTEMPTS 32U
+
+/* A shared lock on the run's directory, or the reason there is none (#51). */
+static int amiga_run_dir_lock(const char *path, BPTR *dir)
+{
+    struct FileInfoBlock *fib;
+    BPTR lock;
+    int error;
+    *dir = 0;
+    lock = Lock((STRPTR)path, SHARED_LOCK);
+    if (lock == 0) {
+        error = (int)IoErr();
+        return error != 0 ? error : ERROR_OBJECT_NOT_FOUND;
+    }
+    fib = (struct FileInfoBlock *)AllocDosObject(DOS_FIB, NULL);
+    if (fib == NULL) {
+        UnLock(lock);
+        return ERROR_NO_FREE_STORE;
+    }
+    error = 0;
+    if (!Examine(lock, fib)) {
+        error = (int)IoErr();
+        if (error == 0) error = ERROR_OBJECT_WRONG_TYPE;
+    } else if (fib->fib_DirEntryType <= 0) error = ERROR_OBJECT_WRONG_TYPE;
+    FreeDosObject(DOS_FIB, fib);
+    if (error != 0) {
+        UnLock(lock);
+        return error;
+    }
+    *dir = lock;
+    return 0;
+}
+
+/*
+ * 1 when every command the script uses besides the request's line
+ * (oc_ni_run_script_helper: FailAt, Stack, Echo) is resident and enabled
+ * (#51). The shell looks a name up on the resident list - the user list,
+ * then the system list with its built-ins - before the current directory,
+ * so a file of that name in the run's cwd cannot run instead. A built-in
+ * switched off with Resident REMOVE (CMD_DISABLED) would be looked up in
+ * the cwd: then nothing runs there. The lists change only under Forbid.
+ */
+static int amiga_run_helpers_resident(void)
+{
+    const char *name;
+    struct Segment *segment;
+    unsigned int i;
+    int resident;
+    resident = 1;
+    Forbid();
+    for (i = 0U; resident && (name = oc_ni_run_script_helper(i)) != NULL; i++) {
+        segment = FindSegment((STRPTR)name, NULL, FALSE);
+        if (segment == NULL) segment = FindSegment((STRPTR)name, NULL, TRUE);
+        if (segment == NULL || segment->seg_UC < CMD_INTERNAL) resident = 0;
+    }
+    Permit();
+    return resident;
+}
+
+static int amiga_run_bounded(void *user, const char *command_line, const char *cwd,
+    unsigned long timeout_ms, char *out, size_t cap, size_t *len, oc_ni_run_outcome *outcome)
 {
     oc_node_platform_amiga *platform;
-    char path[64];
+    char script_path[48];
+    char output_path[48];
+    char rc_path[48];
+    char script_text[OC_NI_CMDLINE_MAX + 96U];
+    size_t script_length;
+    char *start_command;
+    oc_buffer buffer;
+    BPTR script;
     BPTR input;
     BPTR output;
-    BPTR readback;
+    BPTR dir;
+    BPTR caller_dir;
     LONG result;
     LONG got;
+    LONG name_error;
     int error;
-    struct TagItem tags[4];
-    oc_buffer path_buffer;
+    unsigned int attempt;
+    unsigned long number;
+    struct TagItem tags[5];
+    amiga_run_clock clock;
+    amiga_run_ctx ctx;
+    oc_ni_run_probe probe;
+    oc_ni_run_supervision supervision;
     platform = (oc_node_platform_amiga *)user;
-    platform->run_counter++;
-    oc_buffer_init(&path_buffer, path, sizeof(path));
-    oc_buffer_append_text(&path_buffer, "T:OpenClaw-Run-");
-    oc_buffer_append_ulong(&path_buffer, platform->run_counter);
-    oc_buffer_append_text(&path_buffer, ".out");
-    if (!oc_buffer_finish(&path_buffer)) return ERROR_LINE_TOO_LONG;
+    memset(outcome, 0, sizeof(*outcome));
+    *len = 0U;
+    out[0] = '\0';
+    /* The dispatcher's rule, again here (M5): one script line. */
+    if (!oc_ni_run_line_ok(command_line)) return ERROR_BAD_TEMPLATE;
+    /* With a cwd, again too (#51): an absolute program, and helpers the
+     * cwd cannot shadow - checked before any file is made. */
+    if (cwd != NULL && cwd[0] != '\0') {
+        if (!oc_ni_run_line_cwd_ok(command_line)) return ERROR_BAD_TEMPLATE;
+        if (!amiga_run_helpers_resident()) return ERROR_OBJECT_NOT_FOUND;
+    }
+
+    amiga_run_reap(platform);
+    /* Fresh names: a set an earlier child may still use is skipped. */
+    script = 0;
+    number = 0UL;
+    error = ERROR_OBJECT_IN_USE;
+    for (attempt = 0U; attempt < AMIGA_RUN_NAME_ATTEMPTS; attempt++) {
+        oc_ni_run_name_state state;
+        platform->run_counter++;
+        number = platform->run_counter;
+        if (number == 0UL) continue;
+        name_error = 0L;
+        state = amiga_run_number_state(platform, number, &name_error);
+        /* A genuine error (T: missing, ...) is the answer, not "in use" (L3). */
+        if (state == OC_NI_RUN_NAME_ERROR) return (int)name_error;
+        if (state == OC_NI_RUN_NAME_TAKEN) continue;
+        amiga_run_name(script_path, sizeof(script_path), number, ".sh");
+        amiga_run_name(output_path, sizeof(output_path), number, ".out");
+        amiga_run_name(rc_path, sizeof(rc_path), number, ".rc");
+        if (script_path[0] == '\0' || output_path[0] == '\0' || rc_path[0] == '\0') return ERROR_LINE_TOO_LONG;
+        script = Open((STRPTR)script_path, MODE_NEWFILE);
+        if (script != 0) break;
+        error = (int)IoErr();
+        if (error == 0) error = ERROR_OBJECT_IN_USE;
+    }
+    if (script == 0) return error;
+    error = 0;
+    script_length = oc_ni_run_script(script_text, sizeof(script_text), command_line, rc_path);
+    if (script_length == 0U) error = ERROR_LINE_TOO_LONG;
+    else if (Write(script, script_text, (LONG)script_length) != (LONG)script_length) {
+        error = (int)IoErr();
+        if (error == 0) error = ERROR_DISK_FULL;
+    }
+    if (!Close(script) && error == 0) error = (int)IoErr();
+    if (error != 0) {
+        /* No child yet: the script is ours. */
+        (void)DeleteFile((STRPTR)script_path);
+        return error;
+    }
+
+    /* The command string stays allocated if the child outlives the wait. */
+    start_command = (char *)AllocVec(sizeof(script_path) + 16U, MEMF_PUBLIC | MEMF_CLEAR);
+    if (start_command == NULL) {
+        (void)DeleteFile((STRPTR)script_path);
+        return ERROR_NO_FREE_STORE;
+    }
+    oc_buffer_init(&buffer, start_command, sizeof(script_path) + 16U);
+    /* Absolute: the shell looks for a bare command in its current
+     * directory before C:, and that is the request's cwd now (#51) - a
+     * file named Execute there must not run instead. */
+    oc_buffer_append_text(&buffer, "C:Execute ");
+    oc_buffer_append_text(&buffer, script_path);
+    if (!oc_buffer_finish(&buffer)) {
+        FreeVec(start_command);
+        (void)DeleteFile((STRPTR)script_path);
+        return ERROR_LINE_TOO_LONG;
+    }
+
+    /* The run's directory must exist before anything starts (#51). */
+    dir = 0;
+    if (cwd != NULL && cwd[0] != '\0') {
+        error = amiga_run_dir_lock(cwd, &dir);
+        if (error != 0) {
+            FreeVec(start_command);
+            (void)DeleteFile((STRPTR)script_path);
+            return error;
+        }
+    }
     input = Open((STRPTR)"NIL:", MODE_OLDFILE);
-    if (input == 0) return (int)IoErr();
-    output = Open((STRPTR)path, MODE_NEWFILE);
+    if (input == 0) {
+        error = (int)IoErr();
+        if (dir != 0) UnLock(dir);
+        FreeVec(start_command);
+        (void)DeleteFile((STRPTR)script_path);
+        return error;
+    }
+    output = Open((STRPTR)output_path, MODE_NEWFILE);
     if (output == 0) {
         error = (int)IoErr();
         Close(input);
+        if (dir != 0) UnLock(dir);
+        FreeVec(start_command);
+        (void)DeleteFile((STRPTR)script_path);
         return error;
     }
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.platform = platform;
+    ctx.output_path = output_path;
+    ctx.rc_path = rc_path;
+    ctx.child.output = output;
+    /* The handle's identity, read while it is still ours (M1). */
+    ctx.child.output_type = ((struct FileHandle *)BADDR(output))->fh_Type;
+    ctx.child.output_arg1 = ((struct FileHandle *)BADDR(output))->fh_Arg1;
     tags[0].ti_Tag = SYS_Input;
     tags[0].ti_Data = (ULONG)input;
     tags[1].ti_Tag = SYS_Output;
     tags[1].ti_Data = (ULONG)output;
     tags[2].ti_Tag = SYS_Asynch;
-    tags[2].ti_Data = FALSE;
-    tags[3].ti_Tag = TAG_DONE;
-    tags[3].ti_Data = 0UL;
-    result = SystemTagList((STRPTR)command_line, tags);
-    error = result == -1L ? (int)IoErr() : 0;
-    Close(output);
-    Close(input);
+    tags[2].ti_Data = TRUE;
+    tags[3].ti_Tag = NP_StackSize;
+    tags[3].ti_Data = OC_NI_RUN_STACK_BYTES;
+    tags[4].ti_Tag = TAG_DONE;
+    tags[4].ti_Data = 0UL;
+    /* The shell inherits the caller's current directory (a DupLock). */
+    caller_dir = 0;
+    if (dir != 0) caller_dir = CurrentDir(dir);
+    result = SystemTagList((STRPTR)start_command, tags);
+    if (dir != 0) {
+        (void)CurrentDir(caller_dir);
+        UnLock(dir);
+    }
     if (result == -1L) {
-        (void)DeleteFile((STRPTR)path);
+        /* Not started: the handles are still ours. */
+        error = (int)IoErr();
+        Close(output);
+        Close(input);
+        FreeVec(start_command);
+        (void)DeleteFile((STRPTR)output_path);
+        (void)DeleteFile((STRPTR)script_path);
         return error != 0 ? error : ERROR_OBJECT_NOT_FOUND;
     }
-    readback = Open((STRPTR)path, MODE_OLDFILE);
-    if (readback == 0) return (int)IoErr();
-    got = Read(readback, out, (LONG)(cap - 1U));
-    error = got < 0L ? (int)IoErr() : 0;
-    Close(readback);
-    (void)DeleteFile((STRPTR)path);
-    if (got < 0L) return error;
-    out[(size_t)got] = '\0';
-    *len = (size_t)got;
-    *exit_code = (long)result;
+    /* From here on the shell owns input and output. */
+
+    amiga_run_clock_open(&clock);
+    ctx.clock = &clock;
+    amiga_run_probe_init(&probe, &ctx);
+    oc_ni_run_supervise(&probe, timeout_ms, outcome, &supervision);
+    ctx.clock = NULL;
+    amiga_run_clock_close(&clock);
+
+    if (!supervision.confirmed) {
+        /* Abandoned, or its end not confirmed: no exit code, no success,
+         * nothing freed or removed (M3, H1). */
+        amiga_run_leave(platform, number, &ctx.child, supervision.seen, start_command);
+        return 0;
+    }
+    FreeVec(start_command);
+    {
+        BPTR readback;
+        readback = Open((STRPTR)output_path, MODE_OLDFILE);
+        if (readback != 0) {
+            got = Read(readback, out, (LONG)(cap - 1U));
+            Close(readback);
+            if (got > 0L) {
+                out[(size_t)got] = '\0';
+                *len = (size_t)got;
+            }
+        }
+    }
+    amiga_run_delete_set(number);
     return 0;
 }
 
@@ -304,6 +923,15 @@ void oc_node_platform_amiga_init(oc_node_platform_amiga *platform)
 {
     if (platform == NULL) return;
     memset(platform, 0, sizeof(*platform));
+    /* Run names start elsewhere after each node start (seconds of the
+     * clock), so a restarted node rarely meets an older set; a set that
+     * still exists is skipped anyway (amiga_run_number_state). */
+    {
+        struct DateStamp stamp;
+        DateStamp(&stamp);
+        platform->run_counter = (unsigned long)stamp.ds_Days * 86400UL +
+            (unsigned long)stamp.ds_Minute * 60UL + (unsigned long)stamp.ds_Tick / 50UL;
+    }
     platform->callbacks.user = platform;
     platform->callbacks.device_info = amiga_device_info;
     platform->callbacks.device_status = amiga_device_status;
@@ -314,7 +942,8 @@ void oc_node_platform_amiga_init(oc_node_platform_amiga *platform)
     platform->callbacks.fs_rename = amiga_rename;
     platform->callbacks.fs_delete = amiga_delete;
     platform->callbacks.system_which = amiga_which;
-    platform->callbacks.system_run = amiga_run;
+    platform->callbacks.system_run = NULL;
+    platform->callbacks.system_run_bounded = amiga_run_bounded;
     /* screen.snapshot is served by oc_node_platform_amiga_snapshot, which
      * can produce more than the dispatcher's fixed output buffer. */
     platform->callbacks.screen_snapshot = NULL;
@@ -326,401 +955,43 @@ void oc_node_platform_amiga_init(oc_node_platform_amiga *platform)
 
 /* ------------------------------------------------------------ snapshot */
 
-/*
- * cybergraphics.library values as used by the RTG canvas proven on
- * Picasso96 and CyberGraphX hardware (the vbcc target has the prototypes
- * but no cybergraphx/cybergraphics.h).
- */
-#define OC_RECTFMT_RGB 0UL
-#define OC_CYBRMATTR_DEPTH 0x80000007UL
-
-struct Library *CyberGfxBase = NULL;
-
-#define OC_SNAPSHOT_COLOR_SLOTS 1024U
-
-typedef struct oc_snapshot_colors {
-    ULONG key[OC_SNAPSHOT_COLOR_SLOTS];   /* 0 = empty, else 0x01RRGGBB */
-    UBYTE index[OC_SNAPSHOT_COLOR_SLOTS];
-    unsigned char palette[768];
-    unsigned int count;
-    int overflow;
-} oc_snapshot_colors;
-
-/* Index of an RGB color; adds it while there is room. -1 when full. */
-static int snapshot_color(oc_snapshot_colors *colors, ULONG rgb, int add)
-{
-    ULONG key;
-    unsigned int slot;
-    key = rgb | 0x01000000UL;
-    slot = (unsigned int)((rgb ^ (rgb >> 7) ^ (rgb >> 15)) & (OC_SNAPSHOT_COLOR_SLOTS - 1U));
-    while (colors->key[slot] != 0UL) {
-        if (colors->key[slot] == key) return (int)colors->index[slot];
-        slot = (slot + 1U) & (OC_SNAPSHOT_COLOR_SLOTS - 1U);
-    }
-    if (!add || colors->count >= 256U) return -1;
-    colors->key[slot] = key;
-    colors->index[slot] = (UBYTE)colors->count;
-    colors->palette[colors->count * 3U] = (unsigned char)((rgb >> 16) & 255UL);
-    colors->palette[colors->count * 3U + 1U] = (unsigned char)((rgb >> 8) & 255UL);
-    colors->palette[colors->count * 3U + 2U] = (unsigned char)(rgb & 255UL);
-    return (int)colors->count++;
-}
-
-/* Grows the PNG buffer by doubling; refuses beyond OC_SNAPSHOT_PNG_LIMIT. */
-static int snapshot_sink(void *user, const unsigned char *data, size_t length)
-{
-    oc_node_snapshot *snapshot;
-    snapshot = (oc_node_snapshot *)user;
-    if (snapshot->png_length + length > snapshot->png_capacity) {
-        size_t capacity;
-        unsigned char *grown;
-        capacity = snapshot->png_capacity != 0U ? snapshot->png_capacity : 32768U;
-        while (capacity < snapshot->png_length + length) capacity *= 2U;
-        if (capacity > OC_SNAPSHOT_PNG_LIMIT) capacity = OC_SNAPSHOT_PNG_LIMIT;
-        if (capacity < snapshot->png_length + length) return 0;
-        grown = (unsigned char *)AllocVec((ULONG)capacity, MEMF_ANY);
-        if (grown == NULL) return 0;
-        if (snapshot->png != NULL) {
-            CopyMem(snapshot->png, grown, (ULONG)snapshot->png_length);
-            FreeVec(snapshot->png);
-        }
-        snapshot->png = grown;
-        snapshot->png_capacity = capacity;
-    }
-    CopyMem((APTR)data, snapshot->png + snapshot->png_length, (ULONG)length);
-    snapshot->png_length += length;
-    return 1;
-}
-
-static unsigned long snapshot_ticks(void)
-{
-    struct DateStamp stamp;
-    DateStamp(&stamp);
-    return (unsigned long)stamp.ds_Days * 4320000UL + (unsigned long)stamp.ds_Minute * 3000UL +
-        (unsigned long)stamp.ds_Tick;
-}
-
-/*
- * Pens from standard planar bitmaps: one table lookup per plane byte gives
- * the plane's bit for 8 pixels, spread over 8 pen bytes (two longs).
- * ReadPixelLine8 costs several milliseconds per row on a 68020.
- */
-static ULONG snapshot_spread_high[256];
-static ULONG snapshot_spread_low[256];
-static int snapshot_spread_ready = 0;
-
-static void snapshot_spread_init(void)
-{
-    unsigned int value;
-    unsigned int k;
-    if (snapshot_spread_ready) return;
-    for (value = 0U; value < 256U; value++) {
-        ULONG high;
-        ULONG low;
-        high = 0UL;
-        low = 0UL;
-        for (k = 0U; k < 4U; k++) {
-            if (value & (0x80U >> k)) high |= 1UL << (24U - 8U * k);
-            if (value & (0x08U >> k)) low |= 1UL << (24U - 8U * k);
-        }
-        snapshot_spread_high[value] = high;
-        snapshot_spread_low[value] = low;
-    }
-    snapshot_spread_ready = 1;
-}
-
-static void snapshot_planar_row(const struct BitMap *bitmap, unsigned int depth, unsigned long y,
-    unsigned long columns, unsigned char *pens)
-{
-    unsigned long column;
-    unsigned long offset;
-    unsigned int plane;
-    offset = y * (unsigned long)bitmap->BytesPerRow;
-    for (column = 0UL; column < columns; column++) {
-        ULONG high;
-        ULONG low;
-        unsigned char *out;
-        high = 0UL;
-        low = 0UL;
-        for (plane = 0U; plane < depth; plane++) {
-            unsigned int value;
-            value = ((const UBYTE *)bitmap->Planes[plane])[offset + column];
-            high |= snapshot_spread_high[value] << plane;
-            low |= snapshot_spread_low[value] << plane;
-        }
-        out = pens + column * 8UL;
-        out[0] = (unsigned char)(high >> 24); out[1] = (unsigned char)(high >> 16);
-        out[2] = (unsigned char)(high >> 8); out[3] = (unsigned char)high;
-        out[4] = (unsigned char)(low >> 24); out[5] = (unsigned char)(low >> 16);
-        out[6] = (unsigned char)(low >> 8); out[7] = (unsigned char)low;
-    }
-}
-
-static unsigned int snapshot_bit_depth(unsigned long colors)
-{
-    if (colors <= 2UL) return 1U;
-    if (colors <= 4UL) return 2U;
-    if (colors <= 16UL) return 4U;
-    return 8U;
-}
-
 void oc_node_snapshot_free(oc_node_snapshot *snapshot)
 {
-    if (snapshot == NULL) return;
-    if (snapshot->png != NULL) FreeVec(snapshot->png);
-    snapshot->png = NULL;
-    snapshot->png_length = 0U;
-    snapshot->png_capacity = 0U;
+    oc_screen_grab_free(snapshot);
 }
 
-/* Output size: native when it fits the limits, else proportionally smaller. */
-static void snapshot_size(unsigned long screen_width, unsigned long screen_height,
-    unsigned long max_width, unsigned long max_height, unsigned long *width, unsigned long *height)
-{
-    if (max_width == 0UL || max_width > OC_SNAPSHOT_DEFAULT_MAX_WIDTH) max_width = OC_SNAPSHOT_DEFAULT_MAX_WIDTH;
-    if (max_height == 0UL || max_height > OC_SNAPSHOT_DEFAULT_MAX_HEIGHT) max_height = OC_SNAPSHOT_DEFAULT_MAX_HEIGHT;
-    *width = screen_width;
-    *height = screen_height;
-    if (*width > max_width) {
-        *height = *height * max_width / *width;
-        *width = max_width;
-    }
-    if (*height > max_height) {
-        *width = *width * max_height / *height;
-        *height = max_height;
-    }
-    if (*width == 0UL) *width = 1UL;
-    if (*height == 0UL) *height = 1UL;
-}
-
+/*
+ * The node has no window and keeps no library open between requests:
+ * intuition.library and graphics.library are opened for one capture. A
+ * caller may hold the same globals open; they are restored afterwards.
+ */
 int oc_node_platform_amiga_snapshot(
     oc_node_platform_amiga *platform,
     unsigned long max_width,
     unsigned long max_height,
     oc_node_snapshot *snapshot)
 {
-    struct Screen *screen;
-    struct RastPort source;
-    struct RastPort temporary;
-    struct BitMap *line_bitmap;
-    oc_png_encoder *encoder;
-    oc_snapshot_colors *colors;
-    unsigned char *line;      /* one full screen row: pens or RGB */
-    unsigned char *pens;      /* one output row of pens */
-    unsigned char *packed;    /* one PNG row */
-    ULONG *table;
-    ULONG *source_x;          /* output x -> screen x when scaling */
-    unsigned long screen_width;
-    unsigned long screen_height;
-    unsigned long width;
-    unsigned long height;
-    unsigned long x;
-    unsigned long y;
-    unsigned long start;
-    unsigned int depth;
-    int rgb_source;
-    int error;
+    oc_screen_grab_request request;
     struct IntuitionBase *caller_intuition;
     struct GfxBase *caller_graphics;
-    struct Library *caller_cyber;
+    int error;
     if (platform == NULL || snapshot == NULL) return ERROR_REQUIRED_ARG_MISSING;
     memset(snapshot, 0, sizeof(*snapshot));
-    /* A caller may hold the same globals open; they are restored below. */
+    memset(&request, 0, sizeof(request));
+    request.max_width = max_width;
+    request.max_height = max_height;
+    request.use_readpixel = platform->snapshot_use_readpixel;
     caller_intuition = IntuitionBase;
     caller_graphics = GfxBase;
-    caller_cyber = CyberGfxBase;
-    start = snapshot_ticks();
-    error = 0;
-    screen = NULL;
-    line_bitmap = NULL;
-    encoder = NULL;
-    colors = NULL;
-    line = NULL;
-    pens = NULL;
-    packed = NULL;
-    table = NULL;
-    source_x = NULL;
     IntuitionBase = (struct IntuitionBase *)OpenLibrary((STRPTR)"intuition.library", 39UL);
     GfxBase = (struct GfxBase *)OpenLibrary((STRPTR)"graphics.library", 39UL);
-    CyberGfxBase = OpenLibrary((STRPTR)"cybergraphics.library", 40UL);
-    if (IntuitionBase == NULL || GfxBase == NULL) {
-        error = ERROR_INVALID_RESIDENT_LIBRARY;
-        goto done;
-    }
-    screen = LockPubScreen(NULL);
-    if (screen == NULL) {
-        error = ERROR_OBJECT_NOT_FOUND;
-        goto done;
-    }
-    screen_width = (unsigned long)screen->Width;
-    screen_height = (unsigned long)screen->Height;
-    depth = (unsigned int)GetBitMapAttr(screen->RastPort.BitMap, BMA_DEPTH);
-    rgb_source = 0;
-    if (CyberGfxBase != NULL && IsCyberModeID((ULONG)GetVPModeID(&screen->ViewPort))) {
-        ULONG cyber_depth;
-        snapshot->rtg = 1;
-        cyber_depth = GetCyberMapAttr(screen->RastPort.BitMap, OC_CYBRMATTR_DEPTH);
-        if (cyber_depth > 8UL) {
-            depth = (unsigned int)cyber_depth;
-            rgb_source = 1;
-        }
-    }
-    if (screen_width == 0UL || screen_height == 0UL || depth == 0U || (!rgb_source && depth > 8U)) {
-        error = ERROR_OBJECT_WRONG_TYPE;
-        goto done;
-    }
-    snapshot->screen_width = screen_width;
-    snapshot->screen_height = screen_height;
-    snapshot->screen_depth = depth;
-    snapshot_size(screen_width, screen_height, max_width, max_height, &width, &height);
-    snapshot->width = width;
-    snapshot->height = height;
-
-    /* The screen's RastPort is read through a private copy without layer. */
-    source = screen->RastPort;
-    source.Layer = NULL;
-    encoder = (oc_png_encoder *)AllocVec(sizeof(oc_png_encoder), MEMF_ANY);
-    line = (unsigned char *)AllocVec((ULONG)(((screen_width + 15UL) & ~15UL) * 3UL), MEMF_ANY);
-    pens = (unsigned char *)AllocVec((ULONG)(width * 3UL), MEMF_ANY);
-    packed = (unsigned char *)AllocVec((ULONG)(width * 3UL + 8UL), MEMF_ANY);
-    if (width != screen_width) source_x = (ULONG *)AllocVec((ULONG)(width * sizeof(ULONG)), MEMF_ANY);
-    if (encoder == NULL || line == NULL || pens == NULL || packed == NULL ||
-        (width != screen_width && source_x == NULL)) {
-        error = ERROR_NO_FREE_STORE;
-        goto done;
-    }
-    /* Divisions once per column, not per pixel. */
-    if (source_x != NULL)
-        for (x = 0UL; x < width; x++) source_x[x] = (ULONG)(x * screen_width / width);
-    if (!rgb_source) {
-        unsigned long count;
-        unsigned long pen;
-        unsigned char palette[768];
-        count = 1UL << depth;
-        table = (ULONG *)AllocVec(256UL * 3UL * sizeof(ULONG), MEMF_ANY | MEMF_CLEAR);
-        line_bitmap = AllocBitMap((ULONG)((screen_width + 15UL) & ~15UL), 1UL, (ULONG)depth, BMF_CLEAR, NULL);
-        if (table == NULL || line_bitmap == NULL) {
-            error = ERROR_NO_FREE_STORE;
-            goto done;
-        }
-        GetRGB32(screen->ViewPort.ColorMap, 0UL,
-            (ULONG)(screen->ViewPort.ColorMap->Count < count ? screen->ViewPort.ColorMap->Count : count), table);
-        for (pen = 0UL; pen < count; pen++) {
-            palette[pen * 3UL] = (unsigned char)(table[pen * 3UL] >> 24);
-            palette[pen * 3UL + 1UL] = (unsigned char)(table[pen * 3UL + 1UL] >> 24);
-            palette[pen * 3UL + 2UL] = (unsigned char)(table[pen * 3UL + 2UL] >> 24);
-        }
-        temporary = source;
-        temporary.BitMap = line_bitmap;
-        snapshot->planar_direct = !snapshot->rtg && !platform->snapshot_use_readpixel &&
-            (GetBitMapAttr(screen->RastPort.BitMap, BMA_FLAGS) & BMF_STANDARD) != 0UL &&
-            (unsigned long)screen->RastPort.BitMap->BytesPerRow * 8UL >= screen_width;
-        if (snapshot->planar_direct) snapshot_spread_init();
-        snapshot->color_type = 3U;
-        snapshot->bit_depth = snapshot_bit_depth(count);
-        snapshot->colors = count;
-        if (oc_png_begin(encoder, width, height, snapshot->bit_depth, 3U, palette, (unsigned int)count,
-                snapshot_sink, snapshot) != OC_PNG_OK) {
-            error = ERROR_NO_FREE_STORE;
-            goto done;
-        }
-        for (y = 0UL; y < height; y++) {
-            if (snapshot->planar_direct)
-                snapshot_planar_row(screen->RastPort.BitMap, depth, y * screen_height / height,
-                    (screen_width + 7UL) / 8UL, line);
-            else
-                (void)ReadPixelLine8(&source, 0, (UWORD)(y * screen_height / height), (ULONG)screen_width,
-                    line, &temporary);
-            if (source_x != NULL) {
-                for (x = 0UL; x < width; x++) pens[x] = line[source_x[x]];
-                oc_png_pack_row(pens, width, snapshot->bit_depth, packed);
-            } else oc_png_pack_row(line, width, snapshot->bit_depth, packed);
-            if (oc_png_row(encoder, packed) != OC_PNG_OK) {
-                error = ERROR_NO_FREE_STORE;
-                goto done;
-            }
-        }
-    } else {
-        int palette_mode;
-        colors = (oc_snapshot_colors *)AllocVec(sizeof(oc_snapshot_colors), MEMF_ANY | MEMF_CLEAR);
-        if (colors == NULL) {
-            error = ERROR_NO_FREE_STORE;
-            goto done;
-        }
-        /* Pass 1: a desktop rarely has more than 256 colors; a palette PNG
-         * is a third of the data to compress on a 68030. */
-        palette_mode = 1;
-        for (y = 0UL; y < height && palette_mode; y++) {
-            (void)ReadPixelArray(line, 0, 0, (UWORD)(screen_width * 3UL), &source, 0,
-                (UWORD)(y * screen_height / height), (UWORD)screen_width, 1, OC_RECTFMT_RGB);
-            for (x = 0UL; x < width; x++) {
-                const unsigned char *p;
-                p = line + (source_x != NULL ? source_x[x] : x) * 3UL;
-                if (snapshot_color(colors, ((ULONG)p[0] << 16) | ((ULONG)p[1] << 8) | p[2], 1) < 0) {
-                    palette_mode = 0;
-                    break;
-                }
-            }
-        }
-        snapshot->color_type = palette_mode ? 3U : 2U;
-        snapshot->bit_depth = palette_mode ? snapshot_bit_depth(colors->count) : 8U;
-        snapshot->colors = palette_mode ? colors->count : 0UL;
-        if (oc_png_begin(encoder, width, height, snapshot->bit_depth, snapshot->color_type,
-                colors->palette, palette_mode ? colors->count : 0U, snapshot_sink, snapshot) != OC_PNG_OK) {
-            error = ERROR_NO_FREE_STORE;
-            goto done;
-        }
-        for (y = 0UL; y < height; y++) {
-            (void)ReadPixelArray(line, 0, 0, (UWORD)(screen_width * 3UL), &source, 0,
-                (UWORD)(y * screen_height / height), (UWORD)screen_width, 1, OC_RECTFMT_RGB);
-            for (x = 0UL; x < width; x++) {
-                const unsigned char *p;
-                p = line + (source_x != NULL ? source_x[x] : x) * 3UL;
-                if (palette_mode) {
-                    int index;
-                    /* A color drawn between both passes maps to pen 0. */
-                    index = snapshot_color(colors, ((ULONG)p[0] << 16) | ((ULONG)p[1] << 8) | p[2], 0);
-                    pens[x] = (unsigned char)(index < 0 ? 0 : index);
-                } else {
-                    packed[x * 3UL] = p[0];
-                    packed[x * 3UL + 1UL] = p[1];
-                    packed[x * 3UL + 2UL] = p[2];
-                }
-            }
-            if (palette_mode) oc_png_pack_row(pens, width, snapshot->bit_depth, packed);
-            if (oc_png_row(encoder, packed) != OC_PNG_OK) {
-                error = ERROR_NO_FREE_STORE;
-                goto done;
-            }
-        }
-    }
-    if (oc_png_end(encoder) != OC_PNG_OK) error = ERROR_NO_FREE_STORE;
-    else {
-        snapshot->encoder_bytes = encoder->raw_bytes;
-        snapshot->repeated_rows = encoder->repeated_rows;
-    }
-
-done:
-    if (screen != NULL) UnlockPubScreen(NULL, screen);
-    if (line_bitmap != NULL) {
-        WaitBlit();
-        FreeBitMap(line_bitmap);
-    }
-    if (table != NULL) FreeVec(table);
-    if (source_x != NULL) FreeVec(source_x);
-    if (colors != NULL) FreeVec(colors);
-    if (packed != NULL) FreeVec(packed);
-    if (pens != NULL) FreeVec(pens);
-    if (line != NULL) FreeVec(line);
-    if (encoder != NULL) FreeVec(encoder);
-    if (CyberGfxBase != NULL) CloseLibrary(CyberGfxBase);
+    /* The default public screen, all of it. */
+    if (IntuitionBase == NULL || GfxBase == NULL) error = ERROR_INVALID_RESIDENT_LIBRARY;
+    else error = oc_screen_grab_amiga(&request, snapshot);
     if (GfxBase != NULL) CloseLibrary((struct Library *)GfxBase);
     if (IntuitionBase != NULL) CloseLibrary((struct Library *)IntuitionBase);
-    CyberGfxBase = caller_cyber;
     GfxBase = caller_graphics;
     IntuitionBase = caller_intuition;
-    if (error != 0) oc_node_snapshot_free(snapshot);
-    else platform->snapshot_counter++;
-    snapshot->ticks = snapshot_ticks() - start;
+    if (error == 0) platform->snapshot_counter++;
     return error;
 }

@@ -487,24 +487,26 @@ static oc_result copy_final_message_text(
     return copy_content_text(json, tokens, count, content, output, capacity, truncated);
 }
 
-/* expected_session_key NULL: events of every session are decoded. */
-static oc_result decode_chat_event(
+/*
+ * expected_session_key NULL: events of every session are decoded.
+ * OC_BUFFER_TOO_SMALL when the frame does not fit tokens/depth, so a caller
+ * can retry with a larger workspace; OC_INVALID_ARGUMENT otherwise.
+ */
+/* A chat event from a frame already parsed into tokens[0..count). */
+static oc_result chat_event_from_tokens(
     const char *json,
-    size_t json_length,
+    const oc_json_token *tokens,
+    unsigned int count,
     const char *expected_session_key,
     oc_chat_event *event)
 {
-    oc_json_token tokens[OC_CHAT_TOKEN_CAPACITY];
-    unsigned int count;
     unsigned int payload;
     unsigned int value;
     char type[8];
     char event_name[16];
     char state[16];
-    if (json == NULL || event == NULL) return OC_INVALID_ARGUMENT;
     memset(event, 0, sizeof(*event));
-    if (oc_json_parse(json, json_length, tokens, OC_CHAT_TOKEN_CAPACITY, 12U, &count) != OC_JSON_OK ||
-        tokens[0].type != OC_JSON_OBJECT ||
+    if (tokens[0].type != OC_JSON_OBJECT ||
         copy_field(json, tokens, count, 0U, "type", type, sizeof(type), 1) != OC_OK ||
         strcmp(type, "event") != 0 ||
         copy_field(json, tokens, count, 0U, "event", event_name, sizeof(event_name), 1) != OC_OK ||
@@ -543,14 +545,57 @@ static oc_result decode_chat_event(
     return OC_OK;
 }
 
-static oc_result decode_progress_event(
+static oc_result decode_chat_event_in(
     const char *json,
     size_t json_length,
     const char *expected_session_key,
-    oc_chat_progress_event *event)
+    oc_json_token *tokens,
+    unsigned int token_capacity,
+    unsigned int depth,
+    oc_chat_event *event)
+{
+    unsigned int count;
+    if (json == NULL || event == NULL || tokens == NULL || token_capacity == 0U)
+        return OC_INVALID_ARGUMENT;
+    memset(event, 0, sizeof(*event));
+    if (oc_json_parse(json, json_length, tokens, token_capacity, depth, &count) != OC_JSON_OK)
+        return OC_BUFFER_TOO_SMALL;
+    return chat_event_from_tokens(json, tokens, count, expected_session_key, event);
+}
+
+/* The small stack workspace; too large frames stay OC_INVALID_ARGUMENT. */
+static oc_result decode_chat_event(
+    const char *json,
+    size_t json_length,
+    const char *expected_session_key,
+    oc_chat_event *event)
 {
     oc_json_token tokens[OC_CHAT_TOKEN_CAPACITY];
-    unsigned int count;
+    oc_result result;
+    result = decode_chat_event_in(json, json_length, expected_session_key, tokens,
+        OC_CHAT_TOKEN_CAPACITY, 12U, event);
+    return result == OC_BUFFER_TOO_SMALL ? OC_INVALID_ARGUMENT : result;
+}
+
+oc_result oc_chat_decode_event_any_tokens(
+    const char *json,
+    size_t json_length,
+    oc_json_token *tokens,
+    unsigned int token_capacity,
+    oc_chat_event *event)
+{
+    return decode_chat_event_in(json, json_length, NULL, tokens, token_capacity,
+        OC_CHAT_HISTORY_DEPTH, event);
+}
+
+/* An agent item from a frame already parsed into tokens[0..count). */
+static oc_result progress_event_from_tokens(
+    const char *json,
+    const oc_json_token *tokens,
+    unsigned int count,
+    const char *expected_session_key,
+    oc_chat_progress_event *event)
+{
     unsigned int payload;
     unsigned int data;
     unsigned int value;
@@ -558,10 +603,8 @@ static oc_result decode_progress_event(
     char event_name[16];
     char stream[16];
     char kind[24];
-    if (json == NULL || event == NULL) return OC_INVALID_ARGUMENT;
     memset(event, 0, sizeof(*event));
-    if (oc_json_parse(json, json_length, tokens, OC_CHAT_TOKEN_CAPACITY, 12U, &count) != OC_JSON_OK ||
-        tokens[0].type != OC_JSON_OBJECT ||
+    if (tokens[0].type != OC_JSON_OBJECT ||
         copy_field(json, tokens, count, 0U, "type", type, sizeof(type), 1) != OC_OK ||
         strcmp(type, "event") != 0 ||
         copy_field(json, tokens, count, 0U, "event", event_name, sizeof(event_name), 1) != OC_OK ||
@@ -589,6 +632,21 @@ static oc_result decode_progress_event(
         event->text[0] == '\0')
         return OC_INVALID_ARGUMENT;
     return OC_OK;
+}
+
+static oc_result decode_progress_event(
+    const char *json,
+    size_t json_length,
+    const char *expected_session_key,
+    oc_chat_progress_event *event)
+{
+    oc_json_token tokens[OC_CHAT_TOKEN_CAPACITY];
+    unsigned int count;
+    if (json == NULL || event == NULL) return OC_INVALID_ARGUMENT;
+    memset(event, 0, sizeof(*event));
+    if (oc_json_parse(json, json_length, tokens, OC_CHAT_TOKEN_CAPACITY, 12U, &count) != OC_JSON_OK)
+        return OC_INVALID_ARGUMENT;
+    return progress_event_from_tokens(json, tokens, count, expected_session_key, event);
 }
 
 oc_result oc_chat_decode_event(
@@ -674,12 +732,169 @@ oc_result oc_build_sessions_messages_unsubscribe_request(
 #define EVENT_FRAME_PREFIX "{\"type\":\"event\",\"event\":\""
 
 /*
+ * Raw span [*start, *end) of the last member named key of the frame's
+ * outermost object, found in one pass without a token workspace: strings
+ * are skipped with their escapes and nested values by their depth, so a
+ * member of the same name inside the payload is never taken. 0 when the
+ * frame has no such member at depth 1 (or is not an object).
+ */
+static int top_level_member(
+    const char *json,
+    size_t json_length,
+    const char *key,
+    size_t *start,
+    size_t *end)
+{
+    size_t key_length;
+    size_t i;
+    size_t value;
+    unsigned long depth;
+    int found;
+    int in_value;
+    key_length = strlen(key);
+    found = 0;
+    in_value = 0;
+    value = 0U;
+    depth = 0UL;
+    i = 0U;
+    while (i < json_length && (json[i] == ' ' || json[i] == '\t' || json[i] == '\r' ||
+            json[i] == '\n'))
+        i++;
+    if (i >= json_length || json[i] != '{') return 0;
+    for (; i < json_length; i++) {
+        char c;
+        c = json[i];
+        if (c == '"') {
+            size_t open;
+            open = i;
+            for (i++; i < json_length && json[i] != '"'; i++)
+                if (json[i] == '\\') i++;
+            if (i >= json_length) return 0;
+            if (depth == 1UL && !in_value && i - open - 1U == key_length &&
+                    memcmp(json + open + 1U, key, key_length) == 0) {
+                size_t colon;
+                colon = i + 1U;
+                while (colon < json_length && (json[colon] == ' ' || json[colon] == '\t' ||
+                        json[colon] == '\r' || json[colon] == '\n'))
+                    colon++;
+                if (colon < json_length && json[colon] == ':') {
+                    value = colon + 1U;
+                    while (value < json_length && (json[value] == ' ' || json[value] == '\t' ||
+                            json[value] == '\r' || json[value] == '\n'))
+                        value++;
+                    in_value = 1;
+                    i = value - 1U;
+                }
+            }
+            continue;
+        }
+        if (c == '{' || c == '[') {
+            depth++;
+        } else if (c == '}' || c == ']') {
+            if (depth == 0UL) return 0;
+            if (depth == 1UL && in_value) {
+                *start = value;
+                *end = i;
+                found = 1;
+                in_value = 0;
+            }
+            depth--;
+            if (depth == 0UL) break;
+        } else if (c == ',' && depth == 1UL && in_value) {
+            *start = value;
+            *end = i;
+            found = 1;
+            in_value = 0;
+        }
+    }
+    if (found) {
+        while (*end > *start && (json[*end - 1U] == ' ' || json[*end - 1U] == '\t' ||
+                json[*end - 1U] == '\r' || json[*end - 1U] == '\n'))
+            (*end)--;
+    }
+    return found;
+}
+
+/* 1 when the outermost member key is exactly the JSON string text. */
+static int top_level_string_is(
+    const char *json,
+    size_t json_length,
+    const char *key,
+    const char *text)
+{
+    size_t start;
+    size_t end;
+    size_t length;
+    if (!top_level_member(json, json_length, key, &start, &end)) return 0;
+    length = strlen(text);
+    return end - start == length + 2U && json[start] == '"' && json[end - 1U] == '"' &&
+        memcmp(json + start + 1U, text, length) == 0;
+}
+
+int oc_chat_is_response_to(const char *json, size_t json_length, const char *request_id)
+{
+    if (json == NULL || !required_text(request_id)) return 0;
+    return top_level_string_is(json, json_length, "type", "res") &&
+        top_level_string_is(json, json_length, "id", request_id);
+}
+
+/*
+ * Fast path for the usual broadcast layout: the last ,"seq": (its quotes
+ * are unescaped, so it is outside any string) is the outer member when
+ * the text after it closes no object or array but the outermost one. 1
+ * with the seq set when that holds; 0 sends the caller to the full scan.
+ */
+static int outer_tail_seq(const char *json, size_t json_length, oc_chat_signal *signal)
+{
+    size_t i;
+    size_t at;
+    size_t digit;
+    unsigned long depth;
+    unsigned long sequence;
+    for (at = json_length; at >= 7U; at--)
+        if (memcmp(json + at - 7U, ",\"seq\":", 7U) == 0) break;
+    if (at < 7U) return 0;
+    sequence = 0UL;
+    for (digit = at; digit < json_length && json[digit] >= '0' && json[digit] <= '9'; digit++)
+        sequence = sequence * 10UL + (unsigned long)(json[digit] - '0');
+    if (digit == at || digit >= json_length ||
+            (json[digit] != ',' && json[digit] != '}'))
+        return 0;
+    depth = 0UL;
+    for (i = digit; i < json_length; i++) {
+        char c;
+        c = json[i];
+        if (c == '"') {
+            for (i++; i < json_length && json[i] != '"'; i++)
+                if (json[i] == '\\') i++;
+            if (i >= json_length) return 0;
+        } else if (c == '{' || c == '[') {
+            depth++;
+        } else if (c == '}' || c == ']') {
+            if (depth == 0UL) {
+                if (c != '}') return 0;
+                for (i++; i < json_length; i++)
+                    if (json[i] != ' ' && json[i] != '\t' && json[i] != '\r' && json[i] != '\n')
+                        return 0;
+                signal->has_sequence = 1;
+                signal->sequence = sequence;
+                return 1;
+            }
+            depth--;
+        }
+    }
+    return 0;
+}
+
+/*
  * The Gateway writes every event frame as {"type":"event","event":NAME,
- * "payload":...,"seq":N[,"stateVersion":...][,"recipientProfileId":...]}.
+ * "payload":...[,"seq":N][,"stateVersion":...][,"recipientProfileId":...]}.
  * Name and outer seq are read from that layout without parsing the payload,
- * so large tick, health, or presence events cost no token workspace. The
- * last ,"seq": is the outer one: JSON strings cannot contain it unescaped
- * and the payload comes before it. 0 when the frame has another layout.
+ * so large tick, health, or presence events cost no token workspace. Only a
+ * seq of the outermost object counts: frames delivered to one client carry
+ * none, and the seq inside their chat, agent or session.message payload
+ * ("__openclaw":{...,"seq":N}) numbers something else (review A-01).
+ * 0 when the frame has another layout.
  */
 static int event_frame_head(
     const char *json,
@@ -690,7 +905,8 @@ static int event_frame_head(
 {
     size_t prefix;
     size_t used;
-    size_t i;
+    size_t start;
+    size_t end;
     prefix = sizeof(EVENT_FRAME_PREFIX) - 1U;
     if (json_length <= prefix || memcmp(json, EVENT_FRAME_PREFIX, prefix) != 0) return 0;
     for (used = 0U; prefix + used < json_length && json[prefix + used] != '"'; used++) {
@@ -698,21 +914,47 @@ static int event_frame_head(
         name[used] = json[prefix + used];
     }
     name[used] = '\0';
-    for (i = json_length; i >= 7U; i--) {
-        if (memcmp(json + i - 7U, ",\"seq\":", 7U) == 0) {
-            unsigned long sequence;
-            size_t digit;
-            sequence = 0UL;
-            for (digit = i; digit < json_length && json[digit] >= '0' && json[digit] <= '9'; digit++)
-                sequence = sequence * 10UL + (unsigned long)(json[digit] - '0');
-            if (digit != i) {
-                signal->has_sequence = 1;
-                signal->sequence = sequence;
-            }
-            break;
+    /* Broadcast frames end with the outer seq: checking the tail after the
+     * last ,"seq": costs what the old backward search cost. */
+    if (outer_tail_seq(json, json_length, signal)) return 1;
+    if (top_level_member(json, json_length, "seq", &start, &end)) {
+        unsigned long sequence;
+        size_t digit;
+        sequence = 0UL;
+        for (digit = start; digit < end && json[digit] >= '0' && json[digit] <= '9'; digit++)
+            sequence = sequence * 10UL + (unsigned long)(json[digit] - '0');
+        if (digit != start && digit == end) {
+            signal->has_sequence = 1;
+            signal->sequence = sequence;
         }
     }
     return 1;
+}
+
+/* Raw substring search; needle has no NUL. */
+static int raw_contains(const char *json, size_t json_length, const char *needle)
+{
+    size_t length;
+    size_t i;
+    length = strlen(needle);
+    if (length == 0U || json_length < length) return 0;
+    for (i = 0U; i + length <= json_length; i++)
+        if (json[i] == needle[0] && memcmp(json + i, needle, length) == 0) return 1;
+    return 0;
+}
+
+/*
+ * A chat frame too large to parse is known not to end a run only when it
+ * names the delta state and no terminal one. The Gateway writes compact
+ * JSON; an unescaped "state":"final" can only be a member, never string
+ * content. Any other spelling counts as possibly terminal.
+ */
+static int chat_frame_only_delta(const char *json, size_t json_length)
+{
+    return raw_contains(json, json_length, "\"state\":\"delta\"") &&
+        !raw_contains(json, json_length, "\"state\":\"final\"") &&
+        !raw_contains(json, json_length, "\"state\":\"aborted\"") &&
+        !raw_contains(json, json_length, "\"state\":\"error\"");
 }
 
 int oc_chat_event_sequence(const char *json, size_t json_length, unsigned long *sequence)
@@ -727,40 +969,38 @@ int oc_chat_event_sequence(const char *json, size_t json_length, unsigned long *
     return 1;
 }
 
-oc_result oc_chat_decode_session_signal(
+/*
+ * A head-classified chat, agent or transcript frame that did not fit the
+ * token workspace. Live output too large to read only costs its display,
+ * but a chat frame may be a run's end (final/aborted/error), which must
+ * reach the tail (review A-02): unknown, like a transcript event, unless it
+ * can only be a delta. signal keeps what the head gave.
+ */
+static oc_result session_signal_unparsed(const char *json, size_t json_length,
+    const char *event_name)
+{
+    if (strcmp(event_name, "session.message") == 0 || strcmp(event_name, "sessions.changed") == 0)
+        return OC_BUFFER_TOO_SMALL;
+    if (strcmp(event_name, "chat") == 0 && !chat_frame_only_delta(json, json_length))
+        return OC_BUFFER_TOO_SMALL;
+    return OC_OK;
+}
+
+/* The transcript signal of a frame already parsed into tokens[0..count). */
+static oc_result session_signal_from_tokens(
     const char *json,
-    size_t json_length,
+    const oc_json_token *tokens,
+    unsigned int count,
     const char *expected_session_key,
-    oc_json_token *tokens,
-    unsigned int token_capacity,
     oc_chat_signal *signal)
 {
-    unsigned int count;
     unsigned int payload;
     unsigned int value;
     char type[8];
     char event_name[24];
     char key[OC_CHAT_SESSION_CAPACITY];
     char state[16];
-    int transcript;
-    if (json == NULL || !required_text(expected_session_key) || tokens == NULL ||
-        token_capacity == 0U || signal == NULL)
-        return OC_INVALID_ARGUMENT;
     memset(signal, 0, sizeof(*signal));
-    if (event_frame_head(json, json_length, event_name, sizeof(event_name), signal)) {
-        transcript = strcmp(event_name, "session.message") == 0 ||
-            strcmp(event_name, "sessions.changed") == 0;
-        if (!transcript && strcmp(event_name, "chat") != 0 && strcmp(event_name, "agent") != 0)
-            return OC_OK;
-        if (oc_json_parse(json, json_length, tokens, token_capacity, OC_CHAT_HISTORY_DEPTH,
-                &count) != OC_JSON_OK)
-            /* Live output too large to read only costs its display. */
-            return transcript ? OC_BUFFER_TOO_SMALL : OC_OK;
-        memset(signal, 0, sizeof(*signal));
-    } else if (oc_json_parse(json, json_length, tokens, token_capacity, OC_CHAT_HISTORY_DEPTH,
-            &count) != OC_JSON_OK) {
-        return OC_BUFFER_TOO_SMALL;
-    }
     if (tokens[0].type != OC_JSON_OBJECT ||
         copy_field(json, tokens, count, 0U, "type", type, sizeof(type), 1) != OC_OK ||
         strcmp(type, "event") != 0 ||
@@ -802,6 +1042,35 @@ oc_result oc_chat_decode_session_signal(
     return OC_OK;
 }
 
+oc_result oc_chat_decode_session_signal(
+    const char *json,
+    size_t json_length,
+    const char *expected_session_key,
+    oc_json_token *tokens,
+    unsigned int token_capacity,
+    oc_chat_signal *signal)
+{
+    unsigned int count;
+    char event_name[24];
+    if (json == NULL || !required_text(expected_session_key) || tokens == NULL ||
+        token_capacity == 0U || signal == NULL)
+        return OC_INVALID_ARGUMENT;
+    memset(signal, 0, sizeof(*signal));
+    if (event_frame_head(json, json_length, event_name, sizeof(event_name), signal)) {
+        if (strcmp(event_name, "session.message") != 0 &&
+            strcmp(event_name, "sessions.changed") != 0 &&
+            strcmp(event_name, "chat") != 0 && strcmp(event_name, "agent") != 0)
+            return OC_OK;
+        if (oc_json_parse(json, json_length, tokens, token_capacity, OC_CHAT_HISTORY_DEPTH,
+                &count) != OC_JSON_OK)
+            return session_signal_unparsed(json, json_length, event_name);
+    } else if (oc_json_parse(json, json_length, tokens, token_capacity, OC_CHAT_HISTORY_DEPTH,
+            &count) != OC_JSON_OK) {
+        return OC_BUFFER_TOO_SMALL;
+    }
+    return session_signal_from_tokens(json, tokens, count, expected_session_key, signal);
+}
+
 /* Agent streams that only flow while a run executes. */
 static int run_activity_stream(const char *stream)
 {
@@ -810,32 +1079,19 @@ static int run_activity_stream(const char *stream)
         strcmp(stream, "plan") == 0;
 }
 
-oc_result oc_chat_decode_run_signal(
+/* The run signal of a chat (chat 1) or agent frame already parsed into
+ * tokens[0..count). */
+static oc_result run_signal_from_tokens(
     const char *json,
-    size_t json_length,
-    oc_json_token *tokens,
-    unsigned int token_capacity,
+    const oc_json_token *tokens,
+    unsigned int count,
+    int chat,
     oc_chat_run_signal *signal)
 {
-    oc_chat_signal head;
-    unsigned int count;
     unsigned int payload;
     unsigned int data;
-    char event_name[24];
     char word[24];
-    int chat;
-    if (json == NULL || tokens == NULL || token_capacity == 0U || signal == NULL)
-        return OC_INVALID_ARGUMENT;
     memset(signal, 0, sizeof(*signal));
-    memset(&head, 0, sizeof(head));
-    /* Only chat and agent frames are parsed; everything else is NONE. */
-    if (!event_frame_head(json, json_length, event_name, sizeof(event_name), &head))
-        return OC_INVALID_ARGUMENT;
-    chat = strcmp(event_name, "chat") == 0;
-    if (!chat && strcmp(event_name, "agent") != 0) return OC_OK;
-    if (oc_json_parse(json, json_length, tokens, token_capacity, OC_CHAT_HISTORY_DEPTH,
-            &count) != OC_JSON_OK)
-        return OC_BUFFER_TOO_SMALL;
     if (tokens[0].type != OC_JSON_OBJECT ||
         oc_json_object_get(json, tokens, count, 0U, "payload", &payload) != OC_JSON_OK ||
         tokens[payload].type != OC_JSON_OBJECT ||
@@ -873,6 +1129,87 @@ oc_result oc_chat_decode_run_signal(
         }
     }
     if (signal->kind == OC_CHAT_RUN_SIGNAL_NONE) memset(signal, 0, sizeof(*signal));
+    return OC_OK;
+}
+
+oc_result oc_chat_decode_run_signal(
+    const char *json,
+    size_t json_length,
+    oc_json_token *tokens,
+    unsigned int token_capacity,
+    oc_chat_run_signal *signal)
+{
+    oc_chat_signal head;
+    unsigned int count;
+    char event_name[24];
+    int chat;
+    if (json == NULL || tokens == NULL || token_capacity == 0U || signal == NULL)
+        return OC_INVALID_ARGUMENT;
+    memset(signal, 0, sizeof(*signal));
+    memset(&head, 0, sizeof(head));
+    /* Only chat and agent frames are parsed; everything else is NONE. */
+    if (!event_frame_head(json, json_length, event_name, sizeof(event_name), &head))
+        return OC_INVALID_ARGUMENT;
+    chat = strcmp(event_name, "chat") == 0;
+    if (!chat && strcmp(event_name, "agent") != 0) return OC_OK;
+    if (oc_json_parse(json, json_length, tokens, token_capacity, OC_CHAT_HISTORY_DEPTH,
+            &count) != OC_JSON_OK)
+        return OC_BUFFER_TOO_SMALL;
+    return run_signal_from_tokens(json, tokens, count, chat, signal);
+}
+
+/*
+ * One classification of a chat or agent frame for every reader of the
+ * worker (review A-06): the head and one token parse, then each decoder's
+ * fields from the same tokens.
+ */
+oc_result oc_chat_classify_stream_frame(
+    const char *json,
+    size_t json_length,
+    const char *session_key,
+    oc_json_token *tokens,
+    unsigned int token_capacity,
+    oc_chat_stream_frame *frame)
+{
+    oc_chat_signal head;
+    unsigned int count;
+    char event_name[24];
+    int chat;
+    if (json == NULL || tokens == NULL || token_capacity == 0U || frame == NULL)
+        return OC_INVALID_ARGUMENT;
+    memset(frame, 0, sizeof(*frame));
+    memset(&head, 0, sizeof(head));
+    if (!event_frame_head(json, json_length, event_name, sizeof(event_name), &head))
+        return OC_INVALID_ARGUMENT;
+    chat = strcmp(event_name, "chat") == 0;
+    if (!chat && strcmp(event_name, "agent") != 0) return OC_INVALID_ARGUMENT;
+    frame->chat_frame = chat;
+    frame->has_sequence = head.has_sequence;
+    frame->sequence = head.sequence;
+    frame->chat_result = OC_INVALID_ARGUMENT;
+    frame->progress_result = OC_INVALID_ARGUMENT;
+    frame->session_result = OC_INVALID_ARGUMENT;
+    frame->parses = 1U;
+    if (oc_json_parse(json, json_length, tokens, token_capacity, OC_CHAT_HISTORY_DEPTH,
+            &count) != OC_JSON_OK) {
+        /* As each decoder reports a frame its workspace cannot hold. */
+        if (chat) frame->chat_result = OC_BUFFER_TOO_SMALL;
+        frame->run_result = OC_BUFFER_TOO_SMALL;
+        if (required_text(session_key)) {
+            frame->session = head;
+            frame->session_result = session_signal_unparsed(json, json_length, event_name);
+        }
+        return OC_OK;
+    }
+    if (chat)
+        frame->chat_result = chat_event_from_tokens(json, tokens, count, NULL, &frame->event);
+    else
+        frame->progress_result = progress_event_from_tokens(json, tokens, count, NULL,
+            &frame->progress);
+    frame->run_result = run_signal_from_tokens(json, tokens, count, chat, &frame->run);
+    if (required_text(session_key))
+        frame->session_result = session_signal_from_tokens(json, tokens, count, session_key,
+            &frame->session);
     return OC_OK;
 }
 
@@ -930,7 +1267,279 @@ static size_t message_text_bound(
     return bound;
 }
 
-/* Returns the label for a displayable message and its content token, else NULL. */
+/* Images of a message: image blocks in a content array (their data is
+ * never read; the Gateway's history leaves it out). */
+typedef struct history_images {
+    unsigned int count;
+    unsigned long width;
+    unsigned long height;
+} history_images;
+
+/* A media fact or content block that is an image: type/kind "image" or a
+ * contentType/mimeType "image/...". */
+static int is_image_object(const char *json, const oc_json_token *tokens, unsigned int count,
+    unsigned int object, const char *kind_name)
+{
+    unsigned int value;
+    static const char *const types[2] = { "contentType", "mimeType" };
+    unsigned int i;
+    if (tokens[object].type != OC_JSON_OBJECT) return 0;
+    if (oc_json_object_get(json, tokens, count, object, kind_name, &value) == OC_JSON_OK)
+        return oc_json_token_equals(json, &tokens[value], "image");
+    for (i = 0U; i < 2U; i++) {
+        if (oc_json_object_get(json, tokens, count, object, types[i], &value) == OC_JSON_OK &&
+            tokens[value].type == OC_JSON_STRING && tokens[value].end - tokens[value].start > 6 &&
+            memcmp(json + tokens[value].start, "image/", 6U) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* Images in an array of objects (content blocks or media facts). */
+static void count_image_array(
+    const char *json,
+    const oc_json_token *tokens,
+    unsigned int count,
+    unsigned int array,
+    const char *kind_name,
+    history_images *images)
+{
+    unsigned int block;
+    unsigned int index;
+    images->count = 0U;
+    images->width = 0UL;
+    images->height = 0UL;
+    if (tokens[array].type != OC_JSON_ARRAY) return;
+    index = 0U;
+    while (oc_json_array_get(tokens, count, array, index, &block) == OC_JSON_OK) {
+        unsigned int value;
+        index++;
+        if (!is_image_object(json, tokens, count, block, kind_name)) continue;
+        if (images->count == 0U) {
+            unsigned long width;
+            unsigned long height;
+            width = 0UL;
+            height = 0UL;
+            if (oc_json_object_get(json, tokens, count, block, "width", &value) == OC_JSON_OK)
+                (void)oc_json_get_ulong(json, &tokens[value], &width);
+            if (oc_json_object_get(json, tokens, count, block, "height", &value) == OC_JSON_OK)
+                (void)oc_json_get_ulong(json, &tokens[value], &height);
+            /* Both or none: half a size cannot be compared. */
+            if (width != 0UL && height != 0UL) {
+                images->width = width;
+                images->height = height;
+            }
+        }
+        if (images->count < 0xFFFFU) images->count++;
+    }
+}
+
+/* __openclaw of a message, or 0 (token 0 is the response object itself). */
+static unsigned int message_meta(const char *json, const oc_json_token *tokens,
+    unsigned int count, unsigned int message)
+{
+    unsigned int meta;
+    if (oc_json_object_get(json, tokens, count, message, "__openclaw", &meta) != OC_JSON_OK ||
+        tokens[meta].type != OC_JSON_OBJECT)
+        return 0U;
+    return meta;
+}
+
+/*
+ * The images of a user message: its content's image blocks or its media
+ * facts (__openclaw.media), whichever names more. The installed Gateway
+ * keeps a sent picture as a media fact and may also project it into the
+ * content; adding both would count it twice.
+ */
+static void count_images(
+    const char *json,
+    const oc_json_token *tokens,
+    unsigned int count,
+    unsigned int message,
+    unsigned int content,
+    history_images *images)
+{
+    history_images media;
+    unsigned int meta;
+    unsigned int array;
+    count_image_array(json, tokens, count, content, "type", images);
+    meta = message_meta(json, tokens, count, message);
+    if (meta == 0U ||
+        oc_json_object_get(json, tokens, count, meta, "media", &array) != OC_JSON_OK)
+        return;
+    count_image_array(json, tokens, count, array, "kind", &media);
+    if (media.count > images->count) {
+        if (images->width == 0UL) {
+            images->width = media.width;
+            images->height = media.height;
+        }
+        images->count = media.count;
+    } else if (images->width == 0UL && media.width != 0UL) {
+        images->width = media.width;
+        images->height = media.height;
+    }
+}
+
+/* Copies a JSON string token into output when it fits; "" otherwise. */
+static int copy_whole(const char *json, const oc_json_token *token, char *output, size_t capacity)
+{
+    int cut;
+    output[0] = '\0';
+    if (token->type != OC_JSON_STRING) return 0;
+    cut = 0;
+    if (oc_json_copy_string_prefix(json, token, output, capacity, &cut) != OC_JSON_OK || cut) {
+        output[0] = '\0';
+        return 0;
+    }
+    return 1;
+}
+
+static int id_byte(char c, int colon)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+        c == '.' || c == '_' || c == '-' || (colon && c == ':');
+}
+
+int oc_chat_media_source_valid(const char *source)
+{
+    static const char prefix[] = "media://inbound/";
+    const char *id;
+    size_t length;
+    if (source == NULL || strncmp(source, prefix, sizeof(prefix) - 1U) != 0) return 0;
+    id = source + sizeof(prefix) - 1U;
+    length = strlen(id);
+    if (length == 0U || length > 96U || strcmp(id, ".") == 0 || strcmp(id, "..") == 0) return 0;
+    for (; *id != '\0'; id++)
+        if (!id_byte(*id, 0)) return 0;
+    return 1;
+}
+
+int oc_chat_message_id_valid(const char *id)
+{
+    size_t length;
+    if (id == NULL) return 0;
+    length = strlen(id);
+    if (length == 0U || length >= OC_CHAT_MESSAGE_ID_CAPACITY) return 0;
+    for (; *id != '\0'; id++)
+        if (!id_byte(*id, 1)) return 0;
+    return 1;
+}
+
+const char *oc_chat_media_at(const char *list, unsigned int count, unsigned int index)
+{
+    unsigned int i;
+    if (list == NULL || index >= count) return "";
+    for (i = 0U; i < index; i++) list += strlen(list) + 1U;
+    return list;
+}
+
+/* One image media fact's loadable source into source, or "". */
+static void fact_source(const char *json, const oc_json_token *tokens, unsigned int count,
+    unsigned int fact, char *source)
+{
+    unsigned int type;
+    unsigned int value;
+    source[0] = '\0';
+    /* Only pictures the Amiga decodes. */
+    if (oc_json_object_get(json, tokens, count, fact, "contentType", &type) != OC_JSON_OK ||
+        !(oc_json_token_equals(json, &tokens[type], "image/png") ||
+          oc_json_token_equals(json, &tokens[type], "image/jpeg") ||
+          oc_json_token_equals(json, &tokens[type], "image/jpg")))
+        return;
+    if (oc_json_object_get(json, tokens, count, fact, "url", &value) != OC_JSON_OK ||
+        !copy_whole(json, &tokens[value], source, OC_CHAT_MEDIA_SOURCE_CAPACITY) ||
+        !oc_chat_media_source_valid(source))
+        source[0] = '\0';
+}
+
+/*
+ * Every image media fact of the message, in order, as the entry's media
+ * list in the page's pool (oc_chat_history_entry), with the message id.
+ * A list that does not fit the pool is not kept at all.
+ */
+static void message_media(const char *json, const oc_json_token *tokens, unsigned int count,
+    unsigned int message, oc_chat_history_page *page, oc_chat_history_entry *entry)
+{
+    char source[OC_CHAT_MEDIA_SOURCE_CAPACITY];
+    unsigned int meta;
+    unsigned int array;
+    unsigned int fact;
+    unsigned int value;
+    unsigned int index;
+    unsigned int listed;
+    unsigned int loadable;
+    size_t start;
+    size_t used;
+    entry->media_count = 0U;
+    entry->media_offset = 0U;
+    entry->media_bytes = 0U;
+    entry->message_id[0] = '\0';
+    meta = message_meta(json, tokens, count, message);
+    if (meta == 0U ||
+        oc_json_object_get(json, tokens, count, meta, "id", &value) != OC_JSON_OK ||
+        !copy_whole(json, &tokens[value], entry->message_id, OC_CHAT_MESSAGE_ID_CAPACITY) ||
+        !oc_chat_message_id_valid(entry->message_id) ||
+        oc_json_object_get(json, tokens, count, meta, "media", &array) != OC_JSON_OK ||
+        tokens[array].type != OC_JSON_ARRAY) {
+        entry->message_id[0] = '\0';
+        return;
+    }
+    start = page->media_used;
+    used = start;
+    listed = 0U;
+    loadable = 0U;
+    for (index = 0U; listed < OC_CHAT_MEDIA_PER_MESSAGE &&
+            oc_json_array_get(tokens, count, array, index, &fact) == OC_JSON_OK; index++) {
+        size_t length;
+        if (!is_image_object(json, tokens, count, fact, "kind")) continue;
+        fact_source(json, tokens, count, fact, source);
+        length = strlen(source);
+        if (used + length + 1U > sizeof(page->media)) {
+            /* No room: the message keeps no list (its pictures their mark). */
+            loadable = 0U;
+            break;
+        }
+        memcpy(page->media + used, source, length + 1U);
+        used += length + 1U;
+        listed++;
+        if (length != 0U) loadable++;
+    }
+    if (loadable == 0U) {
+        entry->message_id[0] = '\0';
+        return;
+    }
+    entry->media_count = listed;
+    entry->media_offset = start;
+    entry->media_bytes = used - start;
+    page->media_used = used;
+}
+
+/* The idempotency key a history message names: 1 when it names one; key
+ * gets it, or "" when it does not fit. */
+static int message_key(const char *json, const oc_json_token *tokens, unsigned int count,
+    unsigned int message, char *key, size_t capacity)
+{
+    unsigned int meta;
+    unsigned int value;
+    int cut;
+    key[0] = '\0';
+    meta = message_meta(json, tokens, count, message);
+    if ((meta == 0U ||
+            oc_json_object_get(json, tokens, count, meta, "idempotencyKey", &value) != OC_JSON_OK) &&
+        oc_json_object_get(json, tokens, count, message, "idempotencyKey", &value) != OC_JSON_OK)
+        return 0;
+    if (tokens[value].type != OC_JSON_STRING) return 0;
+    cut = 0;
+    if (oc_json_copy_string_prefix(json, &tokens[value], key, capacity, &cut) != OC_JSON_OK || cut)
+        key[0] = '\0';
+    return 1;
+}
+
+/*
+ * Returns the label for a displayable message and its content token, else
+ * NULL. With images (the window's history pages), a user message that has
+ * pictures is displayable without text too and its pictures are counted.
+ */
 static const char *history_entry(
     const char *json,
     const oc_json_token *tokens,
@@ -938,10 +1547,16 @@ static const char *history_entry(
     unsigned int message,
     const char *user_label,
     const char *assistant_label,
-    unsigned int *content)
+    unsigned int *content,
+    history_images *images)
 {
     unsigned int role;
     const char *label;
+    if (images != NULL) {
+        images->count = 0U;
+        images->width = 0UL;
+        images->height = 0UL;
+    }
     if (tokens[message].type != OC_JSON_OBJECT ||
         oc_json_object_get(json, tokens, count, message, "role", &role) != OC_JSON_OK ||
         oc_json_object_get(json, tokens, count, message, "content", content) != OC_JSON_OK)
@@ -949,6 +1564,10 @@ static const char *history_entry(
     if (oc_json_token_equals(json, &tokens[role], "user")) label = user_label;
     else if (oc_json_token_equals(json, &tokens[role], "assistant")) label = assistant_label;
     else return NULL;
+    if (images != NULL && label == user_label) {
+        count_images(json, tokens, count, message, *content, images);
+        if (images->count != 0U) return label;
+    }
     return message_text_bound(json, tokens, count, *content) != 0U ? label : NULL;
 }
 
@@ -1010,7 +1629,8 @@ oc_result oc_chat_format_history(
         size_t block;
         if (oc_json_array_get(tokens, count, messages, index - 1U, &message) != OC_JSON_OK)
             return OC_INVALID_ARGUMENT;
-        label = history_entry(json, tokens, count, message, user_label, assistant_label, &content);
+        label = history_entry(json, tokens, count, message, user_label, assistant_label, &content,
+            NULL);
         if (label == NULL) continue;
         block = strlen(label) + 4U + message_text_bound(json, tokens, count, content);
         if (budget + block >= output_capacity) {
@@ -1026,7 +1646,8 @@ oc_result oc_chat_format_history(
         int cut;
         if (oc_json_array_get(tokens, count, messages, index, &message) != OC_JSON_OK)
             return OC_INVALID_ARGUMENT;
-        label = history_entry(json, tokens, count, message, user_label, assistant_label, &content);
+        label = history_entry(json, tokens, count, message, user_label, assistant_label, &content,
+            NULL);
         if (label == NULL) continue;
         if (!append_text(output, output_capacity, &used, label) ||
             !append_text(output, output_capacity, &used, ":\n")) {
@@ -1086,6 +1707,7 @@ oc_result oc_chat_decode_history_page(
     oc_chat_history_page *page)
 {
     unsigned int count;
+    history_images images;
     unsigned int payload;
     unsigned int messages;
     unsigned int value;
@@ -1129,7 +1751,8 @@ oc_result oc_chat_decode_history_page(
             if (page->oldest_seq == 0UL || seq < page->oldest_seq) page->oldest_seq = seq;
             if (seq > page->newest_seq) page->newest_seq = seq;
         }
-        label = history_entry(json, tokens, count, message, user_label, assistant_label, &content);
+        label = history_entry(json, tokens, count, message, user_label, assistant_label, &content,
+            &images);
         if (label == NULL) continue;
         if (page->count >= OC_CHAT_HISTORY_PAGE_ENTRIES || page->truncated) {
             page->truncated = 1;
@@ -1154,6 +1777,17 @@ oc_result oc_chat_decode_history_page(
         page->entries[page->count].seq = seq;
         page->entries[page->count].offset = start;
         page->entries[page->count].length = used - start;
+        page->entries[page->count].user = label == user_label;
+        page->entries[page->count].images = images.count;
+        page->entries[page->count].image_width = images.width;
+        page->entries[page->count].image_height = images.height;
+        page->entries[page->count].has_key = label == user_label &&
+            message_key(json, tokens, count, message, page->entries[page->count].key,
+                sizeof(page->entries[page->count].key));
+        page->entries[page->count].media_count = 0U;
+        page->entries[page->count].message_id[0] = '\0';
+        if (label == user_label && images.count != 0U)
+            message_media(json, tokens, count, message, page, &page->entries[page->count]);
         page->count++;
     }
     return OC_OK;
@@ -1489,6 +2123,10 @@ oc_result oc_chat_decode_sessions_page(
             optional_string(json, tokens, token_count, row, "status", word, sizeof(word)) &&
             strcmp(word, "running") == 0)
             entry->flags |= OC_CHAT_SESSION_RUNNING;
+        /* Linked children working now (live Gateway aggregate); the chat's
+         * own run state above is unaffected. */
+        if (true_member(json, tokens, token_count, row, "hasActiveSubagentRun"))
+            entry->flags |= OC_CHAT_SESSION_CHILDREN_ACTIVE;
         if (oc_json_object_get(json, tokens, token_count, row, "hasActiveRun", &value) == OC_JSON_OK) {
             if (oc_json_token_equals(json, &tokens[value], "false"))
                 entry->flags |= OC_CHAT_SESSION_IDLE;
@@ -1520,9 +2158,10 @@ oc_result oc_chat_decode_session_available(const char *json, size_t length,
         *available = 0;
         return OC_OK;
     }
+    /* The Gateway answers with the canonical key (review A-03). */
     if (tokens[row].type != OC_JSON_OBJECT ||
             !optional_string(json, tokens, count, row, "key", key, sizeof(key)) ||
-            strcmp(key, session_key) != 0) return OC_INVALID_ARGUMENT;
+            !oc_chat_session_keys_match(key, session_key)) return OC_INVALID_ARGUMENT;
     *available = 1;
     if (oc_json_object_get(json, tokens, count, row, "archived", &archived) == OC_JSON_OK) {
         if (tokens[archived].type != OC_JSON_PRIMITIVE) return OC_INVALID_ARGUMENT;

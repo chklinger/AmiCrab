@@ -298,3 +298,39 @@ int oc_amiga_worker_finished(oc_amiga_worker *worker)
     worker->process = NULL;
     return 1;
 }
+
+#define STOP_POLL_TICKS 2UL
+
+unsigned long oc_amiga_worker_stop(
+    oc_amiga_worker *worker,
+    struct MsgPort *port,
+    unsigned long round_ticks,
+    oc_amiga_worker_overdue_fn overdue,
+    void *overdue_user)
+{
+    oc_worker_stop_clock clock;
+    ULONG signal;
+    if (worker == NULL || port == NULL) return 0UL;
+    oc_worker_stop_clock_init(&clock, round_ticks);
+    signal = 1UL << port->mp_SigBit;
+    if (oc_worker_job_is_busy(&worker->job)) (void)oc_amiga_worker_cancel(worker);
+    for (;;) {
+        /* Cleared before the port is read, so no stale wake stays behind. */
+        (void)SetSignal(0UL, signal);
+        (void)oc_amiga_worker_dispatch(port);
+        if (oc_amiga_worker_finished(worker)) break;
+        Delay(STOP_POLL_TICKS);
+        if (!oc_worker_stop_clock_advance(&clock, STOP_POLL_TICKS)) continue;
+        /* Still running: cancel again, under Forbid, while the task exists. */
+        if (oc_worker_job_is_busy(&worker->job)) (void)oc_worker_job_cancel(&worker->job);
+        Forbid();
+        if (!worker->job.exited && worker->process != NULL) {
+            worker->cancel_signal_sent = 1;
+            Signal(&worker->process->pr_Task, OC_AMIGA_WORKER_CANCEL_SIGNALS);
+        }
+        Permit();
+        if (overdue != NULL) overdue(overdue_user, clock.rounds);
+    }
+    (void)oc_amiga_worker_dispatch(port);
+    return clock.rounds;
+}

@@ -21,12 +21,19 @@ const char *const oc_install_retired_data[] = {
 
 /* Installation state in the drawer: identity, the chat token of up to five
  * Gateway profiles (".2" ... ".5"), the node's prefs and the update record,
- * with the ".tmp" siblings their writers use. */
+ * with the ".tmp" siblings their writers use (review4 #10: SETUP writes
+ * OpenClawNode.prefs through its own ".setup.tmp"). #98: also the
+ * ".bak" an interrupted prefs edit leaves (OC_UPDATE_BACKUP_SUFFIX) and the
+ * online update's own record and result (OC_UPDATE_ONLINE_PENDING_NAME,
+ * OC_UPDATE_RESULT_NAME); without them the drawer is never empty. Its
+ * randomly named staging drawers are not matched by a pattern here. */
 static const char *const install_state[] = {
     "OpenClaw.identity", "OpenClaw.identity.tmp",
     "OpenClaw.token", "OpenClaw.token.2", "OpenClaw.token.3",
     "OpenClaw.token.4", "OpenClaw.token.5", "gateway-token",
-    "OpenClawNode.prefs", "OpenClawNode.prefs.tmp", "OpenClawUpdate.pending",
+    "OpenClawNode.prefs", "OpenClawNode.prefs.tmp", "OpenClawNode.prefs.setup.tmp",
+    "OpenClawNode.prefs.bak",
+    "OpenClawUpdate.pending", "AmiCrabUpdate.pending", "AmiCrabUpdate.result",
     NULL
 };
 
@@ -37,7 +44,24 @@ static const char *const credential_slots[] = {
     "OpenClawChat.credentials", "OpenClawChat.credentials.2", "OpenClawChat.credentials.3",
     "OpenClawChat.credentials.4", "OpenClawChat.credentials.5", "credentials.occr", NULL
 };
-static const char *const credential_suffixes[] = { "", ".tmp", ".old", NULL };
+/* ".adp"/".adt", ".adc"/".act": the adoption of a 1.0.20 record and its
+ * confirmation (#117). ".bak" (#98): the older record a replacing write
+ * moves aside (OC_CREDSTORE_BACKUP_SUFFIX), left when it was interrupted;
+ * it holds the previous pairing's secret. ".terminal": the terminal grant
+ * marker beside the record (OC_TERM_GRANT_SUFFIX, no secret). */
+static const char *const credential_suffixes[] = { "", ".tmp", ".old", ".bak", ".adp", ".adt",
+    ".adc", ".act", ".terminal", NULL };
+
+/* The pending token files (oc_token_store.h): the old names above, their
+ * ".bak"/".tmp" (older writers), and the bound stores "<name>.bind" with
+ * their own siblings, which hold secrets as well (#4/#5). */
+static const char *const token_slots[] = {
+    "OpenClaw.token", "OpenClaw.token.2", "OpenClaw.token.3", "OpenClaw.token.4",
+    "OpenClaw.token.5", "gateway-token", NULL
+};
+static const char *const token_suffixes[] = {
+    ".bak", ".tmp", ".bind", ".bind.bak", ".bind.tmp", NULL
+};
 
 /* Files a remote update leaves next to the package files (<name>.new while
  * uploading, <name>.bak after the swap). */
@@ -110,7 +134,12 @@ int oc_install_drawer_ok(const char *drawer)
     for (i = 0U; i < length; i++) {
         unsigned char c;
         c = (unsigned char)drawer[i];
-        if (c < 0x20U || c == 0x7fU || c == '"' || c == '*') return 0;
+        if (c < 0x20U || c == 0x7fU || (c >= 0x80U && c < 0xa0U)) return 0;
+        /* 1.0.20 (C-M4): Delete and the other commands of the generated
+         * scripts read their arguments as AmigaDOS patterns, and Execute
+         * expands $variables and `commands`: the same characters
+         * oc_update_drawer_valid refuses, plus "$". */
+        if (strchr("#?*()|~[]%\"'`$", (int)c) != NULL) return 0;
         /* No empty path parts ("a//b" means the parent on AmigaOS). */
         if (c == '/' && i + 1U < length && drawer[i + 1U] == '/') return 0;
     }
@@ -236,6 +265,11 @@ static void uninstall_script(text_out *out, const char *drawer, const char *vers
     put_delete(out, drawer, script_names[OC_INSTALL_SCRIPT_STOP_NODE], NULL);
     for (i = 0U; install_state[i] != NULL; i++)
         put_delete(out, drawer, install_state[i], NULL);
+    for (i = 0U; token_slots[i] != NULL; i++) {
+        unsigned int j;
+        for (j = 0U; token_suffixes[j] != NULL; j++)
+            put_delete(out, drawer, token_slots[i], token_suffixes[j]);
+    }
     for (i = 0U; credential_slots[i] != NULL; i++) {
         unsigned int j;
         for (j = 0U; credential_suffixes[j] != NULL; j++)

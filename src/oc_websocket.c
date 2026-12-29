@@ -43,6 +43,53 @@ oc_ws_result oc_ws_build_client_frame(
     return OC_WS_OK;
 }
 
+oc_ws_result oc_ws_build_client_header(
+    unsigned int opcode,
+    size_t payload_length,
+    const unsigned char mask[4],
+    unsigned char *output,
+    size_t output_capacity,
+    size_t *output_length)
+{
+    size_t i;
+    if (!oc_ws_valid_opcode(opcode) || opcode >= 8U || mask == NULL || output == NULL ||
+        output_length == NULL) return OC_WS_INVALID;
+    if (output_capacity < OC_WS_CLIENT_HEADER_MAX) return OC_WS_BUFFER_TOO_SMALL;
+    output[0] = (unsigned char)(0x80U | opcode);
+    if (payload_length <= 125U) {
+        output[1] = (unsigned char)(0x80U | payload_length);
+        i = 2U;
+    } else if (payload_length <= 65535U) {
+        output[1] = 0xfeU;
+        output[2] = (unsigned char)((payload_length >> 8) & 0xffU);
+        output[3] = (unsigned char)(payload_length & 0xffU);
+        i = 4U;
+    } else {
+        unsigned long length;
+        length = (unsigned long)payload_length;
+        if ((size_t)length != payload_length || length > 0xffffffffUL) return OC_WS_TOO_LARGE;
+        output[1] = 0xffU;
+        /* 64-bit length; only the low four bytes are ever used. */
+        output[2] = 0U; output[3] = 0U; output[4] = 0U; output[5] = 0U;
+        output[6] = (unsigned char)((length >> 24) & 0xffUL);
+        output[7] = (unsigned char)((length >> 16) & 0xffUL);
+        output[8] = (unsigned char)((length >> 8) & 0xffUL);
+        output[9] = (unsigned char)(length & 0xffUL);
+        i = 10U;
+    }
+    output[i] = mask[0]; output[i + 1U] = mask[1]; output[i + 2U] = mask[2]; output[i + 3U] = mask[3];
+    *output_length = i + 4U;
+    return OC_WS_OK;
+}
+
+void oc_ws_mask_piece(unsigned char *bytes, size_t length, const unsigned char mask[4],
+    size_t offset)
+{
+    size_t i;
+    if (bytes == NULL || mask == NULL) return;
+    for (i = 0U; i < length; i++) bytes[i] = (unsigned char)(bytes[i] ^ mask[(offset + i) & 3U]);
+}
+
 void oc_ws_reader_init(oc_ws_reader *reader, unsigned char *storage, size_t capacity)
 {
     if (reader == NULL) return;

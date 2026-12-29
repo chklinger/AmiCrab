@@ -99,6 +99,10 @@ int oc_popup_input(oc_popup_state *state, oc_popup_event event, int item,
     case OC_POPUP_TICK:
         if (++state->ticks > OC_POPUP_TIMEOUT_TICKS) state->done = 1;
         return 0;
+    case OC_POPUP_DEADLINE:
+        state->result = -1;
+        state->done = 1;
+        return 0;
     case OC_POPUP_INTERRUPT:
         state->result = -1;
         state->done = 1;

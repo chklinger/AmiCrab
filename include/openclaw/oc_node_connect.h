@@ -37,4 +37,24 @@ oc_result oc_node_connect_parse_hello_auth(
     size_t json_length,
     oc_node_hello_auth *hello_auth);
 
+/*
+ * #52: what a parsed hello-ok means for the stored credential. A login with
+ * a bootstrap or pending token needs the device token it is exchanged for
+ * (STORE; without one REJECT). A login with a stored device token needs
+ * none: absent or the same token keeps the record (KEEP), a different one
+ * replaces it (ROTATE, oc_credstore_rotate). device_record: the token sent
+ * was the stored device token; stored_token: that token.
+ */
+typedef enum oc_node_hello_step {
+    OC_NODE_HELLO_REJECT = 0,
+    OC_NODE_HELLO_KEEP = 1,
+    OC_NODE_HELLO_STORE = 2,
+    OC_NODE_HELLO_ROTATE = 3
+} oc_node_hello_step;
+
+oc_node_hello_step oc_node_connect_hello_step(
+    int device_record,
+    const char *stored_token,
+    const oc_node_hello_auth *hello_auth);
+
 #endif

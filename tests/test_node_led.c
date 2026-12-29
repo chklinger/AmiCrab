@@ -216,9 +216,23 @@ static void test_command(void)
     CHECK(strcmp(command, "Execute \"x\"") == 0);
 }
 
+/* B-W7 (1.0.20): a click explains the LED, an update announces it, but
+ * neither over a running chat command's status. */
+static void test_tells(void)
+{
+    CHECK(oc_node_led_tells(2, 0) == 1);
+    CHECK(oc_node_led_tells(1, 0) == 1);
+    CHECK(oc_node_led_tells(3, 0) == 1);
+    CHECK(oc_node_led_tells(0, 0) == 0);
+    CHECK(oc_node_led_tells(2, 1) == 0);
+    CHECK(oc_node_led_tells(3, 1) == 0);
+    CHECK(oc_node_led_tells(1, 1) == 0);
+}
+
 int main(void)
 {
     test_colours();
+    test_tells();
     test_face_distinct();
     test_face_ambiguous();
     test_changes();

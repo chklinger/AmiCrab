@@ -194,6 +194,167 @@ static void test_window_box(void)
         "NULL output refused");
 }
 
+/* #63: the settings window's seven tabs on a 640-pixel screen. */
+static void test_tab_row(void)
+{
+    /* "Connection" ... "About" in topaz 8 (8 pixels a character) and in a
+     * wider screen font (11). */
+    static const unsigned long topaz[7] = { 80UL, 64UL, 40UL, 32UL, 56UL, 64UL, 40UL };
+    static const unsigned long wide[7] = { 110UL, 88UL, 55UL, 44UL, 77UL, 88UL, 55UL };
+    unsigned long min_width;
+    min_width = 0UL;
+    /* The screen font fits: its row as before (16 + titles + 22 each). */
+    expect_true(oc_screen_tab_row(topaz, topaz, 7U, 640UL, &min_width) == 0 && min_width == 546UL,
+        "topaz row fits PAL hires");
+    expect_true(oc_screen_tab_row(wide, topaz, 7U, 800UL, &min_width) == 0 && min_width == 687UL,
+        "wide font fits an 800-pixel screen");
+    /* A wider screen font on 640 pixels: the row (687) would be cut to
+     * 616 and lose its last tab; the titles take topaz 8 instead. */
+    expect_true(oc_screen_tab_row(wide, topaz, 7U, 640UL, &min_width) == 1 && min_width == 546UL,
+        "wide font on PAL falls back to topaz");
+    /* Even topaz too wide: still the narrower font, at most the room. */
+    expect_true(oc_screen_tab_row(wide, topaz, 7U, 512UL, &min_width) == 1 && min_width == 488UL,
+        "narrow screen: topaz, cut to the room");
+    /* No narrower fallback (or none at all): the room. */
+    expect_true(oc_screen_tab_row(topaz, topaz, 7U, 512UL, &min_width) == 0 && min_width == 488UL,
+        "same font is no fallback");
+    expect_true(oc_screen_tab_row(wide, NULL, 7U, 640UL, &min_width) == 0 && min_width == 616UL,
+        "no fallback font");
+    expect_true(oc_screen_tab_row(NULL, topaz, 7U, 640UL, &min_width) == 0 && min_width == 616UL,
+        "no widths");
+    expect_true(oc_screen_tab_row(wide, topaz, 7U, 20UL, &min_width) == 1 && min_width == 0UL,
+        "no room at all");
+    expect_true(oc_screen_tab_row(topaz, topaz, 7U, 640UL, NULL) == 0, "NULL output refused");
+}
+
+/* #63: the whole settings window, both directions, on PAL 640 x 256. */
+static void test_prefs_font(void)
+{
+    /* German proof in topaz 8: 550 x 254 fits, no fallback. */
+    expect_true(oc_screen_prefs_font(640UL, 256UL, 550UL, 254UL, 550UL, 254UL) == 0,
+        "fitting screen font kept");
+    expect_true(oc_screen_prefs_font(640UL, 256UL, 640UL, 256UL, 500UL, 200UL) == 0,
+        "exactly the screen kept");
+    /* A taller font: one line more than PAL has. */
+    expect_true(oc_screen_prefs_font(640UL, 256UL, 560UL, 290UL, 550UL, 254UL) == 1,
+        "taller font falls back");
+    /* A wider font: wider than 640, height fits. */
+    expect_true(oc_screen_prefs_font(640UL, 256UL, 700UL, 250UL, 550UL, 240UL) == 1,
+        "wider font falls back");
+    /* Even topaz too big, but less so: still the fallback. */
+    expect_true(oc_screen_prefs_font(640UL, 200UL, 700UL, 300UL, 600UL, 254UL) == 1,
+        "less overflow falls back");
+    /* topaz no better (a screen font as small as topaz): kept. */
+    expect_true(oc_screen_prefs_font(640UL, 200UL, 550UL, 254UL, 550UL, 254UL) == 0,
+        "no better fallback kept");
+    expect_true(oc_screen_prefs_font(640UL, 200UL, 550UL, 254UL, 560UL, 260UL) == 0,
+        "worse fallback kept");
+    /* Fallback not measured. */
+    expect_true(oc_screen_prefs_font(640UL, 256UL, 700UL, 300UL, 0UL, 0UL) == 0,
+        "unmeasured fallback kept");
+}
+
+/* 1.0.22 #63: screen font, topaz 8, topaz 8 compact, with the real 3.2
+ * bottom border (10 lines) the AmigaOS PAL proofs measured. */
+static void test_prefs_layout(void)
+{
+    unsigned long w[OC_SCREEN_PREFS_LAYOUTS];
+    unsigned long h[OC_SCREEN_PREFS_LAYOUTS];
+    /* topaz 8 screen font: the screen font fits. */
+    w[0] = 558UL; h[0] = 254UL; w[1] = 558UL; h[1] = 254UL; w[2] = 558UL; h[2] = 239UL;
+    expect_true(oc_screen_prefs_layout(640UL, 256UL, w, h, 3U) == OC_SCREEN_PREFS_SCREEN,
+        "layout: fitting screen font");
+    /* topaz 11: the screen font is too tall, topaz 8 fits exactly. */
+    w[0] = 558UL; h[0] = 301UL; w[1] = 558UL; h[1] = 256UL; w[2] = 558UL; h[2] = 241UL;
+    expect_true(oc_screen_prefs_layout(640UL, 256UL, w, h, 3U) == OC_SCREEN_PREFS_TOPAZ,
+        "layout: topaz 8 fits exactly");
+    /* Helvetica 15 / Times 18 title bars: topaz 8 passes 256 by 4 / 7
+     * lines, the compact row fits. */
+    w[0] = 544UL; h[0] = 365UL; w[1] = 558UL; h[1] = 260UL; w[2] = 558UL; h[2] = 245UL;
+    expect_true(oc_screen_prefs_layout(640UL, 256UL, w, h, 3U) == OC_SCREEN_PREFS_COMPACT,
+        "layout: helvetica 15 compact");
+    w[0] = 618UL; h[0] = 413UL; w[1] = 558UL; h[1] = 263UL; w[2] = 558UL; h[2] = 248UL;
+    expect_true(oc_screen_prefs_layout(640UL, 256UL, w, h, 3U) == OC_SCREEN_PREFS_COMPACT,
+        "layout: times 18 compact");
+    /* Nothing fits: the smallest overflow, the earlier on a tie. */
+    w[0] = 700UL; h[0] = 300UL; w[1] = 600UL; h[1] = 280UL; w[2] = 600UL; h[2] = 265UL;
+    expect_true(oc_screen_prefs_layout(640UL, 256UL, w, h, 3U) == OC_SCREEN_PREFS_COMPACT,
+        "layout: least overflow");
+    w[1] = 600UL; h[1] = 265UL;
+    expect_true(oc_screen_prefs_layout(640UL, 256UL, w, h, 3U) == OC_SCREEN_PREFS_TOPAZ,
+        "layout: tie keeps the earlier");
+    /* Unmeasured variants are never chosen. */
+    w[0] = 700UL; h[0] = 300UL; w[1] = 0UL; h[1] = 0UL; w[2] = 0UL; h[2] = 0UL;
+    expect_true(oc_screen_prefs_layout(640UL, 256UL, w, h, 3U) == OC_SCREEN_PREFS_SCREEN,
+        "layout: only the screen font measured");
+    w[0] = 0UL; h[0] = 0UL; w[1] = 0UL; h[1] = 0UL; w[2] = 558UL; h[2] = 300UL;
+    expect_true(oc_screen_prefs_layout(640UL, 256UL, w, h, 3U) == OC_SCREEN_PREFS_COMPACT,
+        "layout: only compact measured");
+    w[2] = 0UL; h[2] = 0UL;
+    expect_true(oc_screen_prefs_layout(640UL, 256UL, w, h, 3U) == OC_SCREEN_PREFS_SCREEN,
+        "layout: nothing measured");
+    expect_true(oc_screen_prefs_layout(640UL, 256UL, NULL, h, 3U) == OC_SCREEN_PREFS_SCREEN,
+        "layout: NULL widths");
+    expect_true(oc_screen_prefs_layout(640UL, 256UL, w, h, 0U) == OC_SCREEN_PREFS_SCREEN,
+        "layout: no variants");
+}
+
+/* #124: the short variant (hotkeys on the Appearance page) is the last one
+ * tried. NTSC 640 x 200 measurements of 1.0.23: 558 x 254 in both fonts,
+ * 558 x 239 compact; short is four 15-line rows lower. */
+static void test_prefs_layout_short(void)
+{
+    unsigned long w[OC_SCREEN_PREFS_LAYOUTS];
+    unsigned long h[OC_SCREEN_PREFS_LAYOUTS];
+    unsigned int i;
+    expect_true(OC_SCREEN_PREFS_LAYOUTS == 4U && OC_SCREEN_PREFS_SHORT == 3U,
+        "short: fourth and last variant");
+    /* NTSC topaz 8: only short fits. */
+    w[0] = 558UL; h[0] = 254UL; w[1] = 558UL; h[1] = 254UL;
+    w[2] = 558UL; h[2] = 239UL; w[3] = 558UL; h[3] = 179UL;
+    expect_true(oc_screen_prefs_layout(640UL, 200UL, w, h, 4U) == OC_SCREEN_PREFS_SHORT,
+        "short: ntsc topaz 8");
+    /* NTSC with a Times 18 title bar (9 lines more): short still fits. */
+    w[0] = 618UL; h[0] = 413UL; w[1] = 558UL; h[1] = 263UL;
+    w[2] = 558UL; h[2] = 248UL; w[3] = 558UL; h[3] = 188UL;
+    expect_true(oc_screen_prefs_layout(640UL, 200UL, w, h, 4U) == OC_SCREEN_PREFS_SHORT,
+        "short: ntsc times 18");
+    /* PAL keeps what it had: the earlier variants fit first. */
+    w[0] = 558UL; h[0] = 254UL; w[1] = 558UL; h[1] = 254UL;
+    w[2] = 558UL; h[2] = 239UL; w[3] = 558UL; h[3] = 179UL;
+    expect_true(oc_screen_prefs_layout(640UL, 256UL, w, h, 4U) == OC_SCREEN_PREFS_SCREEN,
+        "short: pal topaz 8 keeps the screen font");
+    w[0] = 618UL; h[0] = 413UL; w[1] = 558UL; h[1] = 263UL;
+    w[2] = 558UL; h[2] = 248UL; w[3] = 558UL; h[3] = 188UL;
+    expect_true(oc_screen_prefs_layout(640UL, 256UL, w, h, 4U) == OC_SCREEN_PREFS_COMPACT,
+        "short: pal times 18 keeps compact");
+    w[0] = 544UL; h[0] = 365UL; w[1] = 558UL; h[1] = 256UL;
+    w[2] = 558UL; h[2] = 241UL; w[3] = 558UL; h[3] = 181UL;
+    expect_true(oc_screen_prefs_layout(640UL, 256UL, w, h, 4U) == OC_SCREEN_PREFS_TOPAZ,
+        "short: pal exact topaz 8 keeps topaz");
+    /* Bigger screens: the screen font. */
+    w[0] = 618UL; h[0] = 413UL;
+    expect_true(oc_screen_prefs_layout(800UL, 600UL, w, h, 4U) == OC_SCREEN_PREFS_SCREEN,
+        "short: 800 x 600 screen font");
+    /* Nothing fits: short overflows least; unmeasured short is skipped. */
+    w[0] = 700UL; h[0] = 300UL; w[1] = 600UL; h[1] = 280UL;
+    w[2] = 600UL; h[2] = 265UL; w[3] = 600UL; h[3] = 205UL;
+    expect_true(oc_screen_prefs_layout(640UL, 200UL, w, h, 4U) == OC_SCREEN_PREFS_SHORT,
+        "short: least overflow");
+    w[3] = 0UL; h[3] = 0UL;
+    expect_true(oc_screen_prefs_layout(640UL, 200UL, w, h, 4U) == OC_SCREEN_PREFS_COMPACT,
+        "short: not measured, not chosen");
+    /* Which variant does what. */
+    expect_true(!oc_screen_prefs_status_beside(OC_SCREEN_PREFS_SCREEN) &&
+        !oc_screen_prefs_status_beside(OC_SCREEN_PREFS_TOPAZ) &&
+        oc_screen_prefs_status_beside(OC_SCREEN_PREFS_COMPACT) &&
+        oc_screen_prefs_status_beside(OC_SCREEN_PREFS_SHORT) &&
+        !oc_screen_prefs_status_beside(OC_SCREEN_PREFS_LAYOUTS), "short: status beside");
+    for (i = 0U; i <= OC_SCREEN_PREFS_LAYOUTS; i++)
+        expect_true(oc_screen_prefs_hotkeys_apart(i) == (i == OC_SCREEN_PREFS_SHORT),
+            "short: only short moves the hotkeys");
+}
+
 int main(void)
 {
     test_parse_format();
@@ -201,6 +362,10 @@ int main(void)
     test_check();
     test_texts();
     test_window_box();
+    test_tab_row();
+    test_prefs_font();
+    test_prefs_layout();
+    test_prefs_layout_short();
     if (failures != 0U) {
         printf("test_screen_mode: %u failure(s)\n", failures);
         return 1;

@@ -52,11 +52,23 @@ oc_chat_outbox_result oc_chat_outbox_enqueue(
     unsigned long now,
     unsigned int *index)
 {
+    return oc_chat_outbox_enqueue_with(box, session_key, text, 0UL, now, index);
+}
+
+oc_chat_outbox_result oc_chat_outbox_enqueue_with(
+    oc_chat_outbox *box,
+    const char *session_key,
+    const char *text,
+    unsigned long attachment,
+    unsigned long now,
+    unsigned int *index)
+{
     unsigned int i;
     unsigned int same;
     unsigned int slot;
+    /* Without a picture an empty text is no message. */
     if (box == NULL || session_key == NULL || session_key[0] == '\0' || text == NULL ||
-        text[0] == '\0' || !fits(session_key, OC_CHAT_OUTBOX_KEY_CAPACITY))
+        (text[0] == '\0' && attachment == 0UL) || !fits(session_key, OC_CHAT_OUTBOX_KEY_CAPACITY))
         return OC_CHAT_OUTBOX_INVALID;
     if (!fits(text, OC_CHAT_OUTBOX_TEXT_CAPACITY)) return OC_CHAT_OUTBOX_TOO_LONG;
     same = 0U;
@@ -77,12 +89,44 @@ oc_chat_outbox_result oc_chat_outbox_enqueue(
     copy_bounded(box->entries[slot].text, sizeof(box->entries[slot].text), text);
     box->entries[slot].since = now;
     box->entries[slot].activity = now;
+    box->entries[slot].attachment = attachment;
     if (index != NULL) *index = slot;
     return OC_CHAT_OUTBOX_OK;
 }
 
-/* 1 when an older message of the same chat is still in the outbox, or one
- * of its messages is in flight. */
+oc_chat_outbox_result oc_chat_outbox_restore(
+    oc_chat_outbox *box,
+    const char *session_key,
+    const char *text,
+    unsigned long attachment,
+    int maybe_written,
+    unsigned long now,
+    unsigned int *index)
+{
+    oc_chat_outbox_result result;
+    unsigned int slot;
+    result = oc_chat_outbox_enqueue_with(box, session_key, text, attachment, now, &slot);
+    if (result != OC_CHAT_OUTBOX_OK) return result;
+    box->entries[slot].state = OC_CHAT_OUTBOX_HELD;
+    box->entries[slot].restored = 1;
+    box->entries[slot].maybe_written = maybe_written != 0;
+    if (index != NULL) *index = slot;
+    return OC_CHAT_OUTBOX_OK;
+}
+
+/* A message that will still be written before later ones of its chat:
+ * QUEUED, or HELD unless it may have been written already. */
+static int unwritten(const oc_chat_outbox_entry *entry)
+{
+    return entry->state == OC_CHAT_OUTBOX_QUEUED ||
+        (entry->state == OC_CHAT_OUTBOX_HELD && !entry->maybe_written);
+}
+
+/*
+ * 1 when a message of the same chat is being written, or an older one of
+ * it is still unwritten (order is kept). A running reply (WAITING) or an
+ * unclear message (UNCERTAIN) holds nothing back (#122).
+ */
 static int chat_blocked(const oc_chat_outbox *box, unsigned int index)
 {
     const oc_chat_outbox_entry *entry;
@@ -94,7 +138,8 @@ static int chat_blocked(const oc_chat_outbox *box, unsigned int index)
         other = &box->entries[i];
         if (other->state == OC_CHAT_OUTBOX_FREE || !keys_match(other->session_key, entry->session_key))
             continue;
-        if (in_flight(other->state) || other->order < entry->order) return 1;
+        if (other->state == OC_CHAT_OUTBOX_SENDING) return 1;
+        if (unwritten(other) && other->order < entry->order) return 1;
     }
     return 0;
 }
@@ -285,14 +330,34 @@ unsigned int oc_chat_outbox_link_lost(oc_chat_outbox *box, unsigned long now)
 int oc_chat_outbox_active(const oc_chat_outbox *box, const char *session_key, unsigned int *index)
 {
     unsigned int i;
+    unsigned int best;
     if (box == NULL || session_key == NULL) return 0;
+    best = OC_CHAT_OUTBOX_CAPACITY;
     for (i = 0U; i < OC_CHAT_OUTBOX_CAPACITY; i++) {
         if (!in_flight(box->entries[i].state) || !keys_match(box->entries[i].session_key, session_key))
             continue;
-        if (index != NULL) *index = i;
-        return 1;
+        if (best == OC_CHAT_OUTBOX_CAPACITY || box->entries[i].order < box->entries[best].order) best = i;
     }
-    return 0;
+    if (best == OC_CHAT_OUTBOX_CAPACITY) return 0;
+    if (index != NULL) *index = best;
+    return 1;
+}
+
+int oc_chat_outbox_oldest(const oc_chat_outbox *box, const char *session_key,
+    oc_chat_outbox_state state, unsigned int *index)
+{
+    unsigned int i;
+    unsigned int best;
+    if (box == NULL || session_key == NULL || state == OC_CHAT_OUTBOX_FREE) return 0;
+    best = OC_CHAT_OUTBOX_CAPACITY;
+    for (i = 0U; i < OC_CHAT_OUTBOX_CAPACITY; i++) {
+        if (box->entries[i].state != state || !keys_match(box->entries[i].session_key, session_key))
+            continue;
+        if (best == OC_CHAT_OUTBOX_CAPACITY || box->entries[i].order < box->entries[best].order) best = i;
+    }
+    if (best == OC_CHAT_OUTBOX_CAPACITY) return 0;
+    if (index != NULL) *index = best;
+    return 1;
 }
 
 void oc_chat_outbox_abort_requested(oc_chat_outbox *box, unsigned int index)
@@ -311,9 +376,8 @@ int oc_chat_outbox_release(
     unsigned int slot;
     oc_chat_outbox_entry *entry;
     if (run_out != NULL && run_capacity != 0U) run_out[0] = '\0';
-    if (!oc_chat_outbox_active(box, session_key, &slot)) return 0;
+    if (!oc_chat_outbox_oldest(box, session_key, OC_CHAT_OUTBOX_UNCERTAIN, &slot)) return 0;
     entry = &box->entries[slot];
-    if (entry->state != OC_CHAT_OUTBOX_UNCERTAIN) return 0;
     if (run_out != NULL && run_capacity != 0U) copy_bounded(run_out, run_capacity, entry->run_id);
     free_entry(entry);
     return 1;
@@ -328,10 +392,14 @@ unsigned int oc_chat_outbox_retry_held(oc_chat_outbox *box, const char *session_
     for (i = 0U; i < OC_CHAT_OUTBOX_CAPACITY; i++) {
         oc_chat_outbox_entry *entry;
         entry = &box->entries[i];
-        if (entry->state != OC_CHAT_OUTBOX_HELD) continue;
-        if (session_key != NULL && !keys_match(entry->session_key, session_key)) continue;
+        if (entry->state != OC_CHAT_OUTBOX_HELD || entry->maybe_written) continue;
+        /* After a reconnect only what was held in this run goes again; a
+         * restored message waits for its chat's Senden. */
+        if (session_key == NULL ? entry->restored : !keys_match(entry->session_key, session_key))
+            continue;
         entry->state = OC_CHAT_OUTBOX_QUEUED;
         entry->attempts = 0U;
+        entry->restored = 0;
         count++;
     }
     return count;
@@ -344,6 +412,17 @@ int oc_chat_outbox_discard(oc_chat_outbox *box, unsigned int index)
         box->entries[index].state != OC_CHAT_OUTBOX_HELD)
         return 0;
     free_entry(&box->entries[index]);
+    return 1;
+}
+
+int oc_chat_outbox_parkable(const oc_chat_outbox *box)
+{
+    unsigned int i;
+    if (box == NULL) return 0;
+    for (i = 0U; i < OC_CHAT_OUTBOX_CAPACITY; i++)
+        if (box->entries[i].state != OC_CHAT_OUTBOX_FREE && box->entries[i].state != OC_CHAT_OUTBOX_QUEUED &&
+            box->entries[i].state != OC_CHAT_OUTBOX_HELD)
+            return 0;
     return 1;
 }
 

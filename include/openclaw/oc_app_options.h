@@ -27,7 +27,7 @@
 #define OC_APP_LAST_CHAT_SCOPE_CAPACITY 640U
 /* Pages of the Einstellungen window (OC_PREFS_PAGES in oc_prefs_amiga.h;
  * the window checks at compile time that both agree). */
-#define OC_APP_PREFS_PAGES 6U
+#define OC_APP_PREFS_PAGES 7U
 
 /*
  * Proof hooks named on the command line ("" = off). They are written by
@@ -50,6 +50,10 @@ typedef struct oc_app_proof_paths {
     char link[OC_APP_PATH_CAPACITY];       /* LINKLOG= */
     char node[OC_APP_PATH_CAPACITY];       /* NODELOG= */
     char screen[OC_APP_PATH_CAPACITY];     /* SCREENLOG= */
+    char shot[OC_APP_PATH_CAPACITY];       /* SHOTLOG= */
+    char update[OC_APP_PATH_CAPACITY];     /* UPDATELOG= (0.9.38) */
+    char composer[OC_APP_PATH_CAPACITY];   /* COMPOSERLOG= (docs/COMPOSER-TRACE.md) */
+    char terminal[OC_APP_PATH_CAPACITY];   /* TERMLOG= (1.0.17, terminal windows) */
     char locale[OC_APP_LOCALE_LOG_CAPACITY]; /* LOCALELOG= */
 } oc_app_proof_paths;
 
@@ -75,6 +79,9 @@ typedef struct oc_app_options {
     oc_screen_mode override_mode;
     /* SCREENFAULT=WINDOW: the window on the own screen fails (proof). */
     int screen_fault_window;
+    /* SHOTFAULT=NOFREEZE: a screenshot cannot freeze the screen and reads
+     * it while displayed, as without memory for the copy (proof). */
+    int shot_fault_nofreeze;
 } oc_app_options;
 
 /* The compiled defaults: no Gateway, port 18789, the main session, the
@@ -112,6 +119,50 @@ void oc_app_device_name(oc_chat_amiga_config *config, const oc_app_config *setti
 void oc_app_connection_from_settings(oc_chat_amiga_config *config,
     const oc_app_config *settings, const char *base_credential_path,
     const char *base_token_path);
+
+/*
+ * Use/Save (and Re-pair's target): oc_app_connection_from_settings on the
+ * connection in use, except that a gateway id the running connection
+ * already has (e.g. GATEWAY_ID= on the command line, which beats
+ * Companion.prefs at the start) stays while host, port, transport and pin
+ * are unchanged. The same address is the same Gateway; only a changed
+ * address takes the derived id (#6: a terminal window must not join a
+ * connection to another Gateway, and must not be refused for the same).
+ */
+void oc_app_connection_adopt(oc_chat_amiga_config *config,
+    const oc_app_config *settings, const char *base_credential_path,
+    const char *base_token_path);
+
+/*
+ * The connection Re-pair acts on (1.0.20, #45): the one the window shows,
+ * as Use would apply it (applied, then the edited active profile through
+ * oc_app_connection_adopt: address, transport, pin, gateway id and
+ * the profile's slot files). The slot's files were paired with the applied
+ * settings, so 0 (target unchanged, "apply first") unless the edited active
+ * profile has an address and a valid file slot, the slot is not retired in
+ * this edit, and the applied profile with the same file slot (active or
+ * not) has the same host, port, transport and pin. Without base paths only
+ * the applied active slot qualifies. Called before anything is stopped or
+ * deleted.
+ */
+int oc_app_repair_target(oc_chat_amiga_config *target, const oc_chat_amiga_config *applied,
+    const oc_app_config *applied_settings, const oc_app_config *edited,
+    const char *base_credential_path, const char *base_token_path);
+
+/*
+ * The two-click confirmation of Re-pair (#45). A click arms it, or confirms
+ * it (1) when it was armed at most OC_APP_REPAIR_CONFIRM_SECONDS before; a
+ * later click (or a clock set back) arms it anew. Every other action, a
+ * page change, opening and closing the window disarm it
+ * (oc_app_repair_disarm).
+ */
+#define OC_APP_REPAIR_CONFIRM_SECONDS 10UL
+typedef struct oc_app_repair_confirm {
+    int armed;
+    unsigned long since;
+} oc_app_repair_confirm;
+int oc_app_repair_click(oc_app_repair_confirm *confirm, unsigned long now_seconds);
+void oc_app_repair_disarm(oc_app_repair_confirm *confirm);
 
 /* A slot's file: base plus the slot suffix ("" for slot 0). 0 when the
  * slot has no suffix (output unchanged). */

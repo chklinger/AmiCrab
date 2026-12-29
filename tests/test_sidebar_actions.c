@@ -197,6 +197,108 @@ static void test_archive(void)
     CHECK(strcmp(texts.log, "RESTORE") == 0 && strcmp(texts.refused_log, "RESTORE_REFUSED") == 0);
 }
 
+/* A-30 #29 / B-W19 #42: the archive question is not modal; a "yes" is
+ * checked again against the roster, outbox and gate of that moment. */
+static void test_archive_confirm(void)
+{
+    oc_session_archive_target asked;
+    oc_session_archive_target fresh;
+    oc_session_archive_verdict verdict;
+    oc_chat_session_entry *row;
+    unsigned int slot;
+    oc_session_roster_reset(&roster);
+    (void)add_row("agent:main:main", "s0", OC_CHAT_SESSION_MAIN);
+    row = add_row("agent:main:amiga-1", "s1", 0U);
+    oc_chat_outbox_init(&outbox);
+    CHECK(oc_sa_prepare(&roster, "agent:main:amiga-1", 1, &outbox, &asked) == OC_SESSION_ARCHIVE_OK);
+    /* Unchanged: exactly that chat goes. */
+    CHECK(oc_sa_confirm_archive(1, OC_SA_GO, &roster, &outbox, &asked, &fresh, &verdict) ==
+        OC_SA_CONFIRMED_GO);
+    CHECK(verdict == OC_SESSION_ARCHIVE_OK && strcmp(fresh.key, "agent:main:amiga-1") == 0 &&
+        strcmp(fresh.session_id, "s1") == 0 && fresh.archive == 1);
+    /* Another request started meanwhile: nothing is posted, gate first. */
+    CHECK(oc_sa_confirm_archive(1, OC_SA_WAIT, &roster, &outbox, &asked, &fresh, &verdict) ==
+        OC_SA_CONFIRMED_GATE);
+    CHECK(fresh.key[0] == '\0');
+    CHECK(oc_sa_confirm_archive(1, OC_SA_QUIET, &roster, &outbox, &asked, &fresh, &verdict) ==
+        OC_SA_CONFIRMED_GATE);
+    /* The same key now names another session: never the new one. */
+    strcpy(row->session_id, "s9");
+    CHECK(oc_sa_confirm_archive(1, OC_SA_GO, &roster, &outbox, &asked, &fresh, &verdict) ==
+        OC_SA_CONFIRMED_CHANGED);
+    CHECK(fresh.key[0] == '\0' && fresh.session_id[0] == '\0');
+    strcpy(row->session_id, "s1");
+    /* A message of that chat was queued meanwhile: refused as before. */
+    CHECK(oc_chat_outbox_enqueue(&outbox, "agent:main:amiga-1", "hi", 1UL, &slot) ==
+        OC_CHAT_OUTBOX_OK);
+    CHECK(oc_sa_confirm_archive(1, OC_SA_GO, &roster, &outbox, &asked, &fresh, &verdict) ==
+        OC_SA_CONFIRMED_REFUSED);
+    CHECK(verdict == OC_SESSION_ARCHIVE_ACTIVE && fresh.key[0] == '\0');
+    oc_chat_outbox_init(&outbox);
+    /* The chat left the roster meanwhile (archived elsewhere, reloaded). */
+    roster.count = 1U;
+    CHECK(oc_sa_confirm_archive(1, OC_SA_GO, &roster, &outbox, &asked, &fresh, &verdict) ==
+        OC_SA_CONFIRMED_REFUSED);
+    CHECK(verdict == OC_SESSION_ARCHIVE_NOT_FOUND);
+
+    /* #29/#42 follow-up: another link (Use/Save, Re-pair, another Gateway)
+     * never archives, even with key and sessionId unchanged; it is
+     * checked before the gate. */
+    roster.count = 2U;
+    CHECK(oc_sa_prepare(&roster, "agent:main:amiga-1", 1, &outbox, &asked) == OC_SESSION_ARCHIVE_OK);
+    CHECK(oc_sa_confirm_archive(0, OC_SA_GO, &roster, &outbox, &asked, &fresh, &verdict) ==
+        OC_SA_CONFIRMED_CHANGED);
+    CHECK(fresh.key[0] == '\0');
+    CHECK(oc_sa_confirm_archive(0, OC_SA_WAIT, &roster, &outbox, &asked, &fresh, &verdict) ==
+        OC_SA_CONFIRMED_CHANGED);
+    /* Another incarnation of the same sessionId: refused. */
+    strcpy(row->lifecycle, "r2");
+    CHECK(oc_sa_confirm_archive(1, OC_SA_GO, &roster, &outbox, &asked, &fresh, &verdict) ==
+        OC_SA_CONFIRMED_CHANGED);
+    CHECK(fresh.key[0] == '\0');
+    row->lifecycle[0] = '\0';
+    CHECK(oc_sa_confirm_archive(1, OC_SA_GO, &roster, &outbox, &asked, &fresh, &verdict) ==
+        OC_SA_CONFIRMED_GO);
+
+    /* What makes another link. */
+    {
+        static oc_chat_amiga_config a;
+        static oc_chat_amiga_config b;
+        memset(&a, 0, sizeof(a));
+        strcpy(a.host, "gw.local");
+        a.port = 18789U;
+        a.secure = 1;
+        strcpy(a.tls_fingerprint, "AA");
+        strcpy(a.gateway_id, "g1");
+        strcpy(a.identity_path, "PROGDIR:id");
+        strcpy(a.credential_path, "PROGDIR:c1");
+        strcpy(a.token_path, "PROGDIR:t1");
+        strcpy(a.session_key, "agent:main:amiga-1");
+        b = a;
+        CHECK(oc_sa_same_link(&a, &b));
+        /* The open chat and the history size are not the link. */
+        strcpy(b.session_key, "agent:main:main");
+        b.history_limit = 7U;
+        CHECK(oc_sa_same_link(&a, &b));
+        b = a; strcpy(b.host, "gw2.local"); CHECK(!oc_sa_same_link(&a, &b));
+        b = a; b.port = 1U; CHECK(!oc_sa_same_link(&a, &b));
+        b = a; b.secure = 0; CHECK(!oc_sa_same_link(&a, &b));
+        b = a; b.secure = 5; CHECK(oc_sa_same_link(&a, &b));
+        b = a; strcpy(b.tls_fingerprint, "BB"); CHECK(!oc_sa_same_link(&a, &b));
+        b = a; strcpy(b.gateway_id, "g2"); CHECK(!oc_sa_same_link(&a, &b));
+        b = a; strcpy(b.identity_path, "x"); CHECK(!oc_sa_same_link(&a, &b));
+        b = a; strcpy(b.credential_path, "PROGDIR:c2"); CHECK(!oc_sa_same_link(&a, &b));
+        b = a; strcpy(b.token_path, "PROGDIR:t2"); CHECK(!oc_sa_same_link(&a, &b));
+    }
+
+    /* SysReqHandler results: only the first gadget archives. */
+    CHECK(oc_sa_confirm_answer(-2L) == -1);
+    CHECK(oc_sa_confirm_answer(1L) == 1);
+    CHECK(oc_sa_confirm_answer(0L) == 0);
+    CHECK(oc_sa_confirm_answer(-1L) == 0);
+    CHECK(oc_sa_confirm_answer(2L) == 0);
+}
+
 static void test_patch_result(void)
 {
     oc_sa_patch_result result;
@@ -596,12 +698,70 @@ static void test_nav_context(void)
     CHECK(!nav.rmb_trapped);
 }
 
+/* 1.0.22 #120: rows read while the question was open (the quiet activity
+ * check) that show another incarnation of exactly the asked chat. */
+static void test_archive_asked_changed(void)
+{
+    oc_session_archive_target asked;
+    oc_chat_session_entry rows[3];
+    memset(&asked, 0, sizeof(asked));
+    strcpy(asked.key, "agent:main:leaf");
+    strcpy(asked.session_id, "sid-leaf");
+    strcpy(asked.lifecycle, "rev-leaf-1");
+    memset(rows, 0, sizeof(rows));
+    strcpy(rows[0].key, "agent:main:main");
+    strcpy(rows[0].session_id, "s0");
+    strcpy(rows[0].lifecycle, "rev-0-2");
+    strcpy(rows[1].key, "agent:main:leaf");
+    strcpy(rows[1].session_id, "sid-leaf");
+    strcpy(rows[1].lifecycle, "rev-leaf-1");
+    strcpy(rows[2].key, "agent:main:work");
+    /* Unchanged (another row changed): nothing known, Q3 archives. */
+    CHECK(oc_sa_asked_changed(&asked, rows, 3U) == 0);
+    /* ask2 Q2: rev-leaf-1 -> rev-leaf-q2 for exactly that key. */
+    strcpy(rows[1].lifecycle, "rev-leaf-q2");
+    CHECK(oc_sa_asked_changed(&asked, rows, 3U) == 1);
+    /* Another sessionId (a new incarnation under the key). */
+    strcpy(rows[1].lifecycle, "rev-leaf-1");
+    strcpy(rows[1].session_id, "sid-leaf-2");
+    CHECK(oc_sa_asked_changed(&asked, rows, 3U) == 1);
+    /* A revision that went away counts as another one. */
+    strcpy(rows[1].session_id, "sid-leaf");
+    rows[1].lifecycle[0] = '\0';
+    CHECK(oc_sa_asked_changed(&asked, rows, 3U) == 1);
+    /* Absent from the page: not known (first page only). */
+    CHECK(oc_sa_asked_changed(&asked, rows, 1U) == 0);
+    CHECK(oc_sa_asked_changed(&asked, rows, 0U) == 0);
+    CHECK(oc_sa_asked_changed(&asked, NULL, 3U) == 0);
+    CHECK(oc_sa_asked_changed(NULL, rows, 3U) == 0);
+    /* No open question (cleared target): never changed. */
+    memset(&asked, 0, sizeof(asked));
+    CHECK(oc_sa_asked_changed(&asked, rows, 3U) == 0);
+    {
+        oc_sa_nav nav;
+        oc_sidebar_lists lists;
+        memset(&lists, 0, sizeof(lists));
+        oc_sa_nav_init(&nav);
+        /* Shown active list: stale and read again once idle. */
+        CHECK(oc_sa_nav_archive_changed(&nav, &lists) == 1);
+        CHECK(lists.stale[OC_SIDEBAR_ACTIVE] == 1 && oc_sa_nav_view_load_wanted(&nav));
+        /* Archive view shown: only marked stale, no load now. */
+        memset(&lists, 0, sizeof(lists));
+        oc_sa_nav_init(&nav);
+        nav.view = OC_SIDEBAR_ARCHIVE;
+        CHECK(oc_sa_nav_archive_changed(&nav, &lists) == 0);
+        CHECK(lists.stale[OC_SIDEBAR_ACTIVE] == 1 && !oc_sa_nav_view_load_wanted(&nav));
+    }
+}
+
 int main(void)
 {
     test_gate_and_switch();
     test_click();
     test_more_and_views();
     test_archive();
+    test_archive_confirm();
+    test_archive_asked_changed();
     test_patch_result();
     test_create_and_context();
     test_rename();

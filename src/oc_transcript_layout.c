@@ -1,5 +1,7 @@
 #include "openclaw/oc_transcript_layout.h"
 #include "openclaw/oc_text.h"
+#include "openclaw/oc_transcript_figure.h"
+#include "openclaw/oc_transcript_code.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +18,8 @@ void oc_tl_init(oc_transcript_layout *layout)
         layout->limit[role] = 1;
         for (byte = 0U; byte < 256U; byte++) layout->advance[role][byte] = 1;
     }
+    for (byte = 0U; byte < 256U; byte++) layout->code_advance[byte] = 1;
+    layout->code_indent = 0;
 }
 
 void oc_tl_free(oc_transcript_layout *layout)
@@ -27,34 +31,25 @@ void oc_tl_free(oc_transcript_layout *layout)
     layout->valid = 0;
 }
 
-/* line[0..length) is exactly label followed by ':'. */
-static int is_label_line(const char *line, size_t length, const char *label)
-{
-    size_t size;
-    if (line == NULL || label == NULL) return 0;
-    size = strlen(label);
-    return size != 0U && length == size + 1U && memcmp(line, label, size) == 0 && line[size] == ':';
-}
-
-/* Speaker headings come from the same (localized) texts the window writes. */
+/* Speaker headings: the one list (oc_transcript_speaker, #31). */
 int oc_tl_speaker_line(const char *line, size_t length)
 {
-    return is_label_line(line, length, oc_text(MSG_SPEAKER_USER)) ||
-        is_label_line(line, length, oc_text(MSG_SPEAKER_ASSISTANT)) ||
-        is_label_line(line, length, oc_text(MSG_SPEAKER_ASSISTANT_LIVE)) ||
-        is_label_line(line, length, "OpenClaw");
+    return oc_transcript_speaker(line, length) != OC_SPEAKER_NONE;
 }
 
+/* An own message waiting or held is drawn as own, like "You:" (#31). */
 unsigned int oc_tl_physical_role(const char *line, size_t length,
     unsigned int previous)
 {
-    if (is_label_line(line, length, oc_text(MSG_SPEAKER_USER))) return OC_TL_ROLE_OWN;
-    if (oc_tl_speaker_line(line, length)) return OC_TL_ROLE_NORMAL;
+    unsigned int speaker;
+    speaker = oc_transcript_speaker(line, length);
+    if (speaker == OC_SPEAKER_OWN) return OC_TL_ROLE_OWN;
+    if (speaker == OC_SPEAKER_OTHER) return OC_TL_ROLE_NORMAL;
     return previous == OC_TL_ROLE_OWN ? OC_TL_ROLE_OWN : OC_TL_ROLE_NORMAL;
 }
 
 static int push_line(oc_transcript_layout *layout, size_t start, size_t length,
-    unsigned int role)
+    unsigned int role, unsigned int figure, unsigned int code)
 {
     oc_tl_line *line;
     if (layout->count == layout->capacity) {
@@ -71,7 +66,38 @@ static int push_line(oc_transcript_layout *layout, size_t start, size_t length,
     line = &layout->lines[layout->count++];
     line->start = (unsigned long)start;
     line->length = (unsigned short)length;
-    line->role = (unsigned short)role;
+    line->role = (unsigned char)role;
+    line->figure = (unsigned char)figure;
+    line->code = (unsigned char)code;
+    return 1;
+}
+
+/* A code line's bytes start..end: broken at the column edge only, every
+ * space kept; a blank one keeps its row. */
+static int wrap_code(oc_transcript_layout *layout, const char *text, size_t start,
+    size_t end, unsigned int role)
+{
+    int width;
+    size_t position;
+    width = layout->limit[role] - layout->code_indent;
+    if (width < 1) width = 1;
+    position = start;
+    if (position == end) return push_line(layout, position, 0U, role, 0U, 1U);
+    while (position < end) {
+        size_t cursor;
+        int pixels;
+        cursor = position;
+        pixels = 0;
+        while (cursor < end && cursor - position < 0xFFFFU) {
+            int step;
+            step = layout->code_advance[(unsigned char)text[cursor]];
+            if (pixels + step > width && cursor > position) break;
+            pixels += step;
+            cursor++;
+        }
+        if (!push_line(layout, position, cursor - position, role, 0U, 1U)) return 0;
+        position = cursor;
+    }
     return 1;
 }
 
@@ -82,15 +108,33 @@ static int wrap_from(oc_transcript_layout *layout, const char *text,
     for (;;) {
         size_t end;
         size_t position;
+        size_t marker;
         const short *advance;
         int width;
+        unsigned int rows;
+        unsigned int height;
+        unsigned int row;
         end = start;
         while (text[end] != '\0' && text[end] != '\n') end++;
         role = oc_tl_physical_role(text + start, end - start, role);
+        if (end > start && text[start] == OC_CODE_MARK) {
+            if (!wrap_code(layout, text, start + 1U, end, role)) return 0;
+            if (text[end] == '\0') break;
+            start = end + 1U;
+            continue;
+        }
         advance = layout->advance[role];
         width = layout->limit[role] > 0 ? layout->limit[role] : 1;
         position = start;
-        if (position == end && !push_line(layout, position, 0U, role)) return 0;
+        rows = 0U;
+        /* A figure line: its label wraps, the marker itself takes no room. */
+        if (oc_figure_parse(text + start, end - start, NULL, &height, &marker)) {
+            position = start + marker;
+            rows = oc_figure_rows(height, layout->row_height);
+        } else if (oc_figure_parse_pending(text + start, end - start, NULL, &marker)) {
+            position = start + marker;
+        }
+        if (position == end && !push_line(layout, position, 0U, role, 0U, 0U)) return 0;
         while (position < end) {
             size_t cursor;
             size_t last_space;
@@ -112,11 +156,13 @@ static int wrap_from(oc_transcript_layout *layout, const char *text,
                 if (cursor == position) cursor++;
             }
             if (cursor == position) cursor++;
-            if (!push_line(layout, position, cursor - position, role)) return 0;
+            if (!push_line(layout, position, cursor - position, role, 0U, 0U)) return 0;
             position = cursor;
             while (position < end && (text[position] == ' ' || text[position] == '\t'))
                 position++;
         }
+        for (row = 0U; row < rows; row++)
+            if (!push_line(layout, end, 0U, role, row + 1U, 0U)) return 0;
         if (text[end] == '\0') break;
         start = end + 1U;
     }
@@ -131,10 +177,11 @@ int oc_tl_wrap_all(oc_transcript_layout *layout, const char *text)
     return layout->valid;
 }
 
-int oc_tl_update(oc_transcript_layout *layout, const char *old_text,
-    const char *new_text, unsigned long *first_changed)
+/* Rewrap new_text from the physical line holding byte prefix, the first
+ * that differs (prefix <= its length, a valid cache, texts not equal). */
+static int rewrap_from(oc_transcript_layout *layout, const char *new_text, size_t prefix,
+    unsigned long *first_changed)
 {
-    size_t prefix;
     size_t start;
     unsigned long low;
     unsigned long high;
@@ -142,15 +189,6 @@ int oc_tl_update(oc_transcript_layout *layout, const char *old_text,
     unsigned int role;
     oc_tl_line kept[OC_TL_KEPT];
     unsigned int kept_count;
-    if (new_text == NULL) new_text = "";
-    *first_changed = 0UL;
-    if (!layout->valid || old_text == NULL) return oc_tl_wrap_all(layout, new_text);
-    prefix = 0U;
-    while (old_text[prefix] != '\0' && old_text[prefix] == new_text[prefix]) prefix++;
-    if (old_text[prefix] == '\0' && new_text[prefix] == '\0') {
-        *first_changed = OC_TL_NONE;
-        return 1;
-    }
     start = prefix;
     while (start > 0U && new_text[start - 1U] != '\n') start--;
     /* First cached line at or after the physical line start; the bytes
@@ -183,10 +221,76 @@ int oc_tl_update(oc_transcript_layout *layout, const char *old_text,
     while (index - low < kept_count && index < layout->count &&
             layout->lines[index].start == kept[index - low].start &&
             layout->lines[index].length == kept[index - low].length &&
-            layout->lines[index].role == kept[index - low].role)
+            layout->lines[index].role == kept[index - low].role &&
+            layout->lines[index].figure == kept[index - low].figure &&
+            layout->lines[index].code == kept[index - low].code)
         index++;
     *first_changed = index;
     return 1;
+}
+
+int oc_tl_update(oc_transcript_layout *layout, const char *old_text,
+    const char *new_text, unsigned long *first_changed)
+{
+    size_t prefix;
+    if (new_text == NULL) new_text = "";
+    *first_changed = 0UL;
+    if (!layout->valid || old_text == NULL) return oc_tl_wrap_all(layout, new_text);
+    prefix = 0U;
+    while (old_text[prefix] != '\0' && old_text[prefix] == new_text[prefix]) prefix++;
+    if (old_text[prefix] == '\0' && new_text[prefix] == '\0') {
+        *first_changed = OC_TL_NONE;
+        return 1;
+    }
+    return rewrap_from(layout, new_text, prefix, first_changed);
+}
+
+int oc_tl_update_at(oc_transcript_layout *layout, const char *old_text, size_t old_length,
+    const char *new_text, size_t new_length, size_t prefix, unsigned long *first_changed)
+{
+    if (new_text == NULL) {
+        new_text = "";
+        new_length = 0U;
+    }
+    *first_changed = 0UL;
+    if (!layout->valid || old_text == NULL) return oc_tl_wrap_all(layout, new_text);
+    /* The prefix is only trusted within both measured lengths (#32): one
+     * beyond either text would index past its terminator. Such a caller
+     * error costs one full wrap, never a read outside the buffers. */
+    if (prefix > old_length || prefix > new_length) return oc_tl_wrap_all(layout, new_text);
+    if (prefix == old_length && prefix == new_length) {
+        *first_changed = OC_TL_NONE;
+        return 1;
+    }
+    return rewrap_from(layout, new_text, prefix, first_changed);
+}
+
+int oc_tl_figure_row(const oc_transcript_layout *layout, const char *text,
+    unsigned long line, unsigned long *id, unsigned int *height, unsigned int *row)
+{
+    const oc_tl_line *entry;
+    size_t end;
+    size_t start;
+    if (text == NULL || !layout->valid || line >= layout->count) return 0;
+    entry = &layout->lines[line];
+    if (entry->figure == 0U) return 0;
+    end = (size_t)entry->start;
+    start = end;
+    while (start > 0U && text[start - 1U] != '\n') start--;
+    if (!oc_figure_parse(text + start, end - start, id, height, NULL)) return 0;
+    if (row != NULL) *row = (unsigned int)entry->figure - 1U;
+    return 1;
+}
+
+/* The advances and the left edge of a visual line's bytes. */
+static const short *line_advance(const oc_transcript_layout *layout, const oc_tl_line *entry)
+{
+    return entry->code ? layout->code_advance : layout->advance[entry->role];
+}
+
+static int line_left(const oc_transcript_layout *layout, const oc_tl_line *entry)
+{
+    return entry->code ? layout->code_indent : 0;
 }
 
 size_t oc_tl_offset_at(const oc_transcript_layout *layout, const char *text,
@@ -199,8 +303,8 @@ size_t oc_tl_offset_at(const oc_transcript_layout *layout, const char *text,
     if (text == NULL) return 0U;
     if (!layout->valid || line >= layout->count) return strlen(text);
     entry = &layout->lines[line];
-    advance = layout->advance[entry->role];
-    position = 0;
+    advance = line_advance(layout, entry);
+    position = line_left(layout, entry);
     for (character = 0U; character < entry->length; character++) {
         int step;
         step = advance[(unsigned char)text[entry->start + character]];
@@ -227,8 +331,8 @@ int oc_tl_span(const oc_transcript_layout *layout, const char *text,
     entry = &layout->lines[line];
     base = (size_t)entry->start;
     if (base >= select_end || base + entry->length <= select_start) return 0;
-    advance = layout->advance[entry->role];
-    position = 0;
+    advance = line_advance(layout, entry);
+    position = line_left(layout, entry);
     found = 0;
     for (character = 0U; character < entry->length; character++) {
         int step;
@@ -252,8 +356,8 @@ int oc_tl_line_width(const oc_transcript_layout *layout, const char *text,
     int width;
     if (text == NULL || !layout->valid || line >= layout->count) return 0;
     entry = &layout->lines[line];
-    advance = layout->advance[entry->role];
-    width = 0;
+    advance = line_advance(layout, entry);
+    width = line_left(layout, entry);
     for (character = 0U; character < entry->length; character++)
         width += advance[(unsigned char)text[entry->start + character]];
     return width;

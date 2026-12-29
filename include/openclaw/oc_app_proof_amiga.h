@@ -26,9 +26,17 @@ typedef struct oc_app_proof_amiga {
     const oc_app_proof_paths *paths;
     FILE *scroll_log;
     FILE *sidebar_log;
+    /* COMPOSERLOG=: opened at the first record, kept for the window's life. */
+    FILE *composer_log;
+    int composer_log_failed;
+    unsigned long composer_traced[5];
+    int composer_traced_valid;
     int screen_log_started;
     /* The composer view last logged. */
     unsigned long composer_seen[5];
+    /* SCROLLLOG=: "history" view changes so far (the geometry's
+     * "historyviews" line: a proof waits for a refresh with it). */
+    unsigned long history_views;
     /* The sidebar geometry last written (oc_sidebar_amiga_signature). */
     unsigned long sidebar_signature;
 } oc_app_proof_amiga;
@@ -44,6 +52,17 @@ void oc_app_proof_amiga_view(oc_app_proof_amiga *proof, const oc_app_view_report
 /* One line whenever the composer's view changed. */
 void oc_app_proof_amiga_composer(oc_app_proof_amiga *proof, const unsigned long view[5],
     unsigned long layouts, unsigned long refreshes);
+
+/* COMPOSERLOG= (oc_app_proof_composer_trace*): numbers only. */
+int oc_app_proof_amiga_wants_composer_trace(const oc_app_proof_amiga *proof);
+void oc_app_proof_amiga_composer_trace_start(oc_app_proof_amiga *proof, unsigned int gadget_version,
+    unsigned int gadget_revision, unsigned int font_height, long box_width, long box_height);
+/* look records are written only when the view changed since the last
+ * record of any kind. */
+void oc_app_proof_amiga_composer_trace(oc_app_proof_amiga *proof, const char *event,
+    const unsigned long view[5], unsigned int present);
+void oc_app_proof_amiga_composer_trace_point(oc_app_proof_amiga *proof, const char *event,
+    long x, long y);
 
 /* SIDEBARLOG=: one line per action; "<log>.geo" with the clickable boxes,
  * the drawn rows and an open popup's entries (replaced by rename). */
@@ -79,6 +98,14 @@ void oc_app_proof_amiga_text_marker(const char *path, const char *header, const 
 /* LINKLOG=: appended. */
 void oc_app_proof_amiga_link(oc_app_proof_amiga *proof, const char *what, unsigned long value,
     const oc_chat_amiga_turn *turn);
+/* SHOTLOG=: one line per screenshot step, appended. */
+void oc_app_proof_amiga_shot(oc_app_proof_amiga *proof, const char *line);
+/* SHOTLOG=: the Screenshot options' gadget boxes into <SHOTLOG>.geo
+ * (replaced each time the window opens, 0.9.37). */
+void oc_app_proof_amiga_shot_geometry(oc_app_proof_amiga *proof, const char *text);
+/* SHOTLOG= with ".text": the shown transcript as it is now, markers
+ * included (0.9.30 previews; replaced on every call). */
+void oc_app_proof_amiga_shot_text(oc_app_proof_amiga *proof, const char *shown);
 /* PAGED=: 1 when written (the conversation is complete and shown). */
 int oc_app_proof_amiga_paged(oc_app_proof_amiga *proof, const oc_chat_transcript *contents,
     const char *shown);

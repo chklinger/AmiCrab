@@ -277,6 +277,83 @@ static void test_tree_rows(void)
     CHECK(oc_sidebar_row_flags(&tree.rows[0], 1) == OC_SIDEBAR_ROW_READ_ONLY);
 }
 
+/* #30: a fold made before a roster merge belongs to the row's own session,
+ * not to the one the merge moved into the row's entry slot. */
+static void test_modes_after_reorder(void)
+{
+    static oc_session_roster roster;
+    static oc_sidebar_row_id ids[OC_SESSION_TREE_MAX_ROWS];
+    oc_chat_session_entry swap;
+    char buffer[OC_CHAT_SESSION_CAPACITY];
+    const char *id;
+    int p_row;
+    unsigned int row;
+    oc_session_roster_reset(&roster);
+    entry(&roster.entries[0], "agent:main:main", "", OC_CHAT_SESSION_MAIN);
+    entry(&roster.entries[1], "agent:main:p", "", 0U);
+    entry(&roster.entries[2], "agent:main:c", "agent:main:p", 0U);
+    entry(&roster.entries[3], "agent:main:q", "", 0U);
+    entry(&roster.entries[4], "agent:main:d", "agent:main:q", 0U);
+    roster.count = 5U;
+    CHECK(oc_session_tree_build(&tree, roster.entries, roster.count, "agent:main:c", "") == OC_OK);
+    oc_sidebar_modes_init(&modes);
+    p_row = -1;
+    for (row = 0U; row < tree.row_count; row++) {
+        oc_sidebar_row_id_of(&tree, &roster, row, &ids[row]);
+        if (tree.rows[row].kind == OC_SESSION_ROW_SESSION && tree.rows[row].entry == 1U)
+            p_row = (int)row;
+    }
+    CHECK(p_row >= 0);
+    if (p_row < 0) return;
+    CHECK(tree.rows[p_row].has_children && oc_sidebar_row_expanded(&modes, &tree, &roster,
+        (unsigned int)p_row));
+    /* The Gateway sorts by activity: p and q trade places in the roster
+     * while the old rows are still shown. */
+    swap = roster.entries[1];
+    roster.entries[1] = roster.entries[3];
+    roster.entries[3] = swap;
+    swap = roster.entries[2];
+    roster.entries[2] = roster.entries[4];
+    roster.entries[4] = swap;
+    /* The old way names the other session ... */
+    CHECK(strcmp(oc_sidebar_row_mode_id(&tree, &roster, (unsigned int)p_row, buffer,
+        sizeof(buffer)), "agent:main:q") == 0);
+    /* ... the kept identity the row's own. The user folded p. */
+    id = oc_sidebar_row_mode_id_kept(&tree, &roster, (unsigned int)p_row, &ids[p_row], buffer,
+        sizeof(buffer));
+    CHECK(id != NULL && strcmp(id, "agent:main:p") == 0);
+    if (id != NULL) oc_sidebar_mode_remember(&modes, id, 0);
+    CHECK(oc_sidebar_mode_find(&modes, "agent:main:q") < 0);
+    /* Rebuilt from the merged roster: p stays folded, q has its default. */
+    CHECK(oc_session_tree_build(&tree, roster.entries, roster.count, "agent:main:c", "") == OC_OK);
+    for (row = 0U; row < tree.row_count; row++) {
+        const char *key;
+        if (tree.rows[row].kind != OC_SESSION_ROW_SESSION) continue;
+        key = roster.entries[tree.rows[row].entry].key;
+        if (strcmp(key, "agent:main:p") == 0)
+            CHECK(!oc_sidebar_row_expanded(&modes, &tree, &roster, row));
+        if (strcmp(key, "agent:main:q") == 0)
+            CHECK(!oc_sidebar_row_expanded(&modes, &tree, &roster, row) &&
+                oc_sidebar_mode_find(&modes, key) < 0);
+    }
+    /* A session that left the roster keeps no choice; sections by title. */
+    for (row = 0U; row < tree.row_count; row++) oc_sidebar_row_id_of(&tree, &roster, row, &ids[row]);
+    for (row = 0U; row < tree.row_count; row++)
+        if (tree.rows[row].kind == OC_SESSION_ROW_SESSION &&
+            strcmp(roster.entries[tree.rows[row].entry].key, "agent:main:q") == 0)
+            p_row = (int)row;
+    CHECK(oc_session_roster_remove(&roster, "agent:main:q"));
+    CHECK(oc_sidebar_row_mode_id_kept(&tree, &roster, (unsigned int)p_row, &ids[p_row], buffer,
+        sizeof(buffer)) == NULL);
+    oc_session_roster_reset(&roster);
+    CHECK(oc_sidebar_row_mode_id_kept(&tree, &roster, (unsigned int)p_row, &ids[p_row], buffer,
+        sizeof(buffer)) == NULL);
+    tree.rows[0].kind = OC_SESSION_ROW_SECTION;
+    strcpy(tree.rows[0].title, "Pinned");
+    CHECK(strcmp(oc_sidebar_row_mode_id_kept(&tree, &roster, 0U, &ids[0], buffer, sizeof(buffer)),
+        "\001Pinned") == 0);
+}
+
 static void test_texts(void)
 {
     oc_session_row item;
@@ -375,6 +452,21 @@ static void test_painting(void)
     column = 0;
     CHECK(!oc_sidebar_glyph_span(7, &column, 0, 100, &from, &to));
     CHECK(!oc_sidebar_glyph_span(-1, &column, 0, 100, &from, &to));
+    /* #116: the outline (no sand) for activity without a known run, same
+     * frame and size, differing exactly in the sand rows. */
+    for (row = 0; row < OC_SIDEBAR_GLYPH_H; row++) {
+        unsigned int bits;
+        bits = 0U;
+        column = 0;
+        while (oc_sidebar_glyph_span_unidentified(row, &column, 0, 100, &from, &to)) {
+            int x;
+            for (x = from; x <= to; x++) bits |= 0x40U >> x;
+        }
+        CHECK(bits == (unsigned int)(row == 0 || row == 6 ? 0x7F : row == 1 || row == 5 ? 0x22
+            : row == 3 ? 0x08 : 0x14));
+    }
+    column = 0;
+    CHECK(!oc_sidebar_glyph_span_unidentified(7, &column, 0, 100, &from, &to));
 }
 
 static oc_sidebar_marks marks;
@@ -433,6 +525,9 @@ static void test_marks_activity(void)
         100UL));
     CHECK(marks.dirty && oc_sidebar_marks_wants_clock(&marks));
     CHECK(oc_chat_activity_foreign(&marks.activity, "agent:main:x"));
+    /* The window asks whether the open chat's reply may still grow. */
+    CHECK(oc_sidebar_marks_running(&marks, &marks_outbox, "agent:main:x"));
+    CHECK(!oc_sidebar_marks_running(&marks, &marks_outbox, "agent:main:y"));
     CHECK(oc_sidebar_marks_sync_due(&marks, &marks_outbox) && !marks.dirty);
     CHECK(!oc_sidebar_marks_sync_due(&marks, &marks_outbox));
     /* The same report again changes nothing and asks for no sync. */
@@ -573,6 +668,7 @@ int main(void)
     test_rows_of_roster();
     test_modes();
     test_tree_rows();
+    test_modes_after_reorder();
     test_texts();
     test_painting();
     test_marks_unread();

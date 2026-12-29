@@ -44,6 +44,28 @@ oc_ws_result oc_ws_build_client_frame(
     size_t output_capacity,
     size_t *output_length);
 
+/* Longest client frame header: 2 + 8 length bytes + 4 mask bytes. */
+#define OC_WS_CLIENT_HEADER_MAX 14U
+
+/*
+ * The header of one masked, final data frame of any payload length (the
+ * 64-bit form above 65535 bytes). The payload follows in pieces, each
+ * masked with oc_ws_mask_piece at its offset, so a message larger than
+ * any buffer can be sent (screenshots).
+ */
+oc_ws_result oc_ws_build_client_header(
+    unsigned int opcode,
+    size_t payload_length,
+    const unsigned char mask[4],
+    unsigned char *output,
+    size_t output_capacity,
+    size_t *output_length);
+
+/* Masks length payload bytes in place; offset is their position in the
+ * frame's payload. */
+void oc_ws_mask_piece(unsigned char *bytes, size_t length, const unsigned char mask[4],
+    size_t offset);
+
 typedef enum oc_ws_reader_event {
     OC_WS_READER_NONE = 0,
     /* Complete text/binary message in reader->message[0..message_length). */

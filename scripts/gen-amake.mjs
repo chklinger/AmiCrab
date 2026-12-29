@@ -251,8 +251,10 @@ const MACRO_DEFAULTS = Object.fromEntries([
 
 // amake V1.0 keeps about 100 file names per run in a fixed table and corrupts
 // memory beyond it (99 dependencies pass, 100 do not). Each generated file is
-// therefore kept well below that; macros do not count.
-const MAX_NAMES = 75;
+// therefore kept well below that; macros do not count. 0.9.38: 80 (was 75),
+// still 19 below the failing count: openclaw_app.c alone reached 76 with
+// the online update's one header.
+const MAX_NAMES = 80;
 
 const HEADER = [
     '# AmiCrab - native build for amake V1.0 (Alexis Wilke, 1994;',
@@ -303,6 +305,7 @@ function render(model) {
     const files = {};
     const steps = new Map(); // program tag -> fragment files in build order
     for (const p of model.programs) {
+        p.stamps = []; // link-check stamps, in step order
         const parts = [];
         let cur = null;
         for (const o of p.objs) {
@@ -322,9 +325,35 @@ function render(model) {
                 part.objs.flatMap((o) => objectRule(model, o)));
             list.push(f);
         });
+        // The link rule names every object it depends on. Beyond the budget
+        // the earlier objects are checked in steps of their own: each keeps
+        // a stamp file, and an object newer than its stamp deletes the
+        // executable, so the last step (which names the remaining objects)
+        // links again. An unchanged tree runs neither compiler nor linker.
+        const LINK_OTHER_NAMES = 4; // the executable, the list, all, .PRECIOUS
+        const perStep = MAX_NAMES - LINK_OTHER_NAMES;
+        const checked = [];
+        let last = p.objs;
+        while (last.length > perStep) {
+            checked.push(last.slice(0, perStep));
+            last = last.slice(perStep);
+        }
+        checked.forEach((objs, i) => {
+            const f = `${LIST_DIR}/${p.tag}-l${i + 1}.amk`;
+            const stamp = `${BUILD}/${p.tag}/link${i + 1}.stamp`;
+            p.stamps.push(stamp);
+            files[f] = fragment(model, `${p.name} link check, part ${i + 1} of ${checked.length}`,
+                [...objs, stamp], [stamp], [
+                    `${stamp}: ${objs.join(' ')}`,
+                    `\t-Delete >NIL: ${p.out} QUIET`,
+                    `\tEcho >$@ "relink ${p.name}"`,
+                    '',
+                ]);
+            list.push(f);
+        });
         const link = `${LIST_DIR}/${p.tag}-link.amk`;
-        files[link] = fragment(model, `${p.name} link step`, [...p.objs, p.out], [p.out], [
-            `${p.out}: ${p.objs.join(' ')} ${p.list}`,
+        files[link] = fragment(model, `${p.name} link step`, [...last, p.out], [p.out], [
+            `${p.out}: ${last.join(' ')} ${p.list}`,
             `\t$(OCVLINK) ${LINK_HEAD} $(VLIB)startup.o -F${p.list} ${p.libs.join(' ')} ${LINK_TAIL} -L$(VLIB) -lvc -o $@`,
             '',
         ]);
@@ -334,7 +363,8 @@ function render(model) {
     }
 
     const dirs = new Set();
-    for (const o of model.objects.keys()) {
+    const outputs = [...model.objects.keys(), ...model.programs.flatMap((p) => p.stamps)];
+    for (const o of outputs) {
         const parts = path.posix.dirname(o).split('/');
         for (let i = 1; i <= parts.length; i++) dirs.add(parts.slice(0, i).join('/'));
     }
@@ -496,14 +526,20 @@ function buildParity(files, vendorDir) {
             if (!r) return;
             for (const d of r.deps) for (const x of expand(d, t, all).split(/\s+/)) run(x);
             for (const c of r.cmds) {
-                if (/^-?(MakeDir|Delete)|OCAMAKE/.test(c)) continue;
+                // AmigaDOS housekeeping (drawers, the link-check stamps).
+                if (/^-?(MakeDir|Delete|Echo)|OCAMAKE/.test(c)) continue;
                 const cmd = expand(c, t, all).split(/\s+/);
                 fs.mkdirSync(path.join(b, path.dirname(t)), { recursive: true });
                 sh(cmd[0], cmd.slice(1), { cwd: b, env });
             }
         };
         let ok = true;
+        // Every step's goal in step order, as Makefile.amake runs them: a
+        // link check names objects the link step itself no longer does.
+        const goals = amakeFiles(files).filter((f) => f !== OUT_FILE)
+            .flatMap((f) => rulesOf(files[f]).rules.filter((r) => r.target === 'all').flatMap((r) => r.deps));
         for (const p of PROGRAMS) {
+            for (const g of goals) if (g !== `${BUILD}/${p.name}`) run(g);
             run(`${BUILD}/${p.name}`);
             const h = (f) => createHash('sha256').update(fs.readFileSync(f)).digest('hex');
             const x = h(path.join(a, p.target));

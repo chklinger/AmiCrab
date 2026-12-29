@@ -34,14 +34,17 @@ void oc_app_proof_box_line(FILE *file, const oc_app_proof_box *box);
 
 /* "<log>.geo": the transcript view, the boxes an input.device proof
  * clicks, and the window's counters. */
-#define OC_APP_PROOF_VIEW_BOXES 6U
+#define OC_APP_PROOF_VIEW_BOXES 16U
 typedef struct oc_app_view_report {
     unsigned long first;
     unsigned long total;
     unsigned long visible;
     int older_loading;
     int follow;
-    /* scroller, transcript, input, nodeled, send, search (in this order). */
+    /* scroller, transcript, input, nodeled, send, search, shot,
+     * attachremove (in this order); then (0.9.32) the screenshot strip and
+     * its previews slot1..slot4, and (0.9.35) the File... button, each
+     * written only when named. */
     oc_app_proof_box boxes[OC_APP_PROOF_VIEW_BOXES];
     /* The painter knew the transcript box and its font (else 0). */
     int has_font;
@@ -49,6 +52,10 @@ typedef struct oc_app_view_report {
     long close_left;
     long close_top;
     long border_top;
+    /* The window's size (its box starts at close_left/close_top; 0.9.30,
+     * for a drag of the size gadget). */
+    long window_width;
+    long window_height;
     unsigned long edits;
     unsigned long replacements;
     unsigned long live_events;
@@ -62,12 +69,68 @@ typedef struct oc_app_view_report {
     unsigned long status_draws;
     const char *status_text;
     unsigned long jobs;
+    /* Smart follow (0.9.40): a pinned reply and its first line, a
+     * reader's byte anchor, news below the view, and the down arrow's
+     * box while drawn ("arrow" line only then). */
+    int pin;
+    unsigned long pin_line;
+    int reading;
+    int news;
+    int arrow;
+    oc_app_proof_box arrow_box;
+    /* Stable reader position (1.0.16): the text of the top row and the
+     * row below it (NULL: none), and the policy's hold and open reply,
+     * for the "top" line of the view log. */
+    const char *top_text;
+    size_t top_length;
+    const char *next_text;
+    size_t next_length;
+    int hold;
+    int reply_open;
 } oc_app_view_report;
 
 void oc_app_proof_view_geometry(FILE *file, const oc_app_view_report *report);
 /* One line per view change: reason, position, whether at the bottom. */
 void oc_app_proof_view_line(FILE *file, const char *reason, unsigned long first,
     unsigned long total, unsigned long visible, int follow);
+/*
+ * After it (1.0.16): "top first=F hold=H reply=R |<top row>|<next row>|",
+ * each row's first OC_APP_PROOF_TOP_BYTES bytes, control bytes and '|'
+ * as '.'. The view line's own format stays as it was.
+ */
+#define OC_APP_PROOF_TOP_BYTES 40U
+void oc_app_proof_view_top(FILE *file, const oc_app_view_report *report);
+/* --- COMPOSERLOG= -------------------------------------------------------
+ * An opt-in trace of the composer for a machine where its caret and its
+ * edits part (docs/COMPOSER-TRACE.md). Numbers only: never the text, never
+ * a key. Every record starts with the tick (1/50 s, DateStamp).
+ */
+
+/* The view fields of a record: x (GA_TEXTEDITOR_CursorX), y (CursorY,
+ * the paragraph), first (Prop_First), entries (Prop_Entries), visible
+ * (Prop_Visible); a field missing from present is written as "-". */
+#define OC_APP_TRACE_X 1U
+#define OC_APP_TRACE_Y 2U
+#define OC_APP_TRACE_FIRST 4U
+#define OC_APP_TRACE_ENTRIES 8U
+#define OC_APP_TRACE_VISIBLE 16U
+#define OC_APP_TRACE_ALL 31U
+
+/* "<tick> start app=<version> gadget=<v>.<r> font=<height> box=<w>x<h>". */
+void oc_app_proof_composer_trace_start(FILE *file, unsigned long tick, const char *app_version,
+    unsigned int gadget_version, unsigned int gadget_revision, unsigned int font_height,
+    long box_width, long box_height);
+/* "<tick> <event> x=.. y=.. first=.. entries=.. visible=..": event is
+ * notify (the gadget's own notification), look (the window read the
+ * gadget), or a repair step (resync-before, resync-after, fix-before,
+ * fix-after). */
+void oc_app_proof_composer_trace(FILE *file, unsigned long tick, const char *event,
+    const unsigned long view[5], unsigned int present);
+/* "<tick> <event> <x> <y>": press and release of the left button inside
+ * the composer, relative to its box. */
+void oc_app_proof_composer_trace_point(FILE *file, unsigned long tick, const char *event,
+    long x, long y);
+
 void oc_app_proof_composer_line(FILE *file, const unsigned long view[5], unsigned long layouts,
     unsigned long refreshes);
 

@@ -41,8 +41,15 @@
  * embed it without an allocation.
  */
 
+/* #123 (oc_roster_fill.h; kept out of the window's headers: amake's name
+ * budget). */
+struct oc_roster_fill;
+
 typedef struct oc_sidebar_amiga {
     oc_sidebar_lists lists;
+    /* #123: the active list's automatic pages (the process's one instance,
+     * set by oc_sidebar_amiga_init). */
+    struct oc_roster_fill *fill;
     oc_sidebar_modes modes;
     struct Gadget *gadget;
     struct Hook render_hook;
@@ -53,6 +60,9 @@ typedef struct oc_sidebar_amiga {
     char text[OC_SESSION_TREE_MAX_ROWS][OC_SESSION_TREE_TITLE_CAPACITY];
     /* Disclosure state each row was built with, to notice user toggles. */
     unsigned char expanded[OC_SESSION_TREE_MAX_ROWS];
+    /* Which session each row was built for (#30): the roster may change
+     * order before the toggles are read back. */
+    oc_sidebar_row_id row_id[OC_SESSION_TREE_MAX_ROWS];
     /* Bold (unread) per row, fixed while the nodes are attached. */
     unsigned char bold[OC_SESSION_TREE_MAX_ROWS];
     /* Activity symbol per row; changed in place with one redraw. */
@@ -97,6 +107,22 @@ struct List *oc_sidebar_amiga_labels(oc_sidebar_amiga *sidebar);
 void oc_sidebar_amiga_attach(oc_sidebar_amiga *sidebar, struct Gadget *gadget);
 /* Frees the nodes and the archive roster (after the window object). */
 void oc_sidebar_amiga_dispose(oc_sidebar_amiga *sidebar);
+
+/*
+ * #123: the active list's automatic pages and the depth each Gateway
+ * needed (oc_roster_fill.h; stored by oc_roster_fill_amiga.c). The window
+ * calls these; a grown depth is saved at once.
+ */
+/* Program start or another Gateway (its remembered depth applies). */
+void oc_sidebar_amiga_fill_reset(oc_sidebar_amiga *sidebar, const char *gateway);
+/* A page joined the active roster; 1 when the next page is wanted once idle. */
+int oc_sidebar_amiga_fill_page(oc_sidebar_amiga *sidebar, int later_page);
+/* A later page of the active list was posted (automatic: by the idle pump). */
+void oc_sidebar_amiga_fill_posted(oc_sidebar_amiga *sidebar, int automatic);
+/* A later page failed or did not start: no more automatic pages. */
+void oc_sidebar_amiga_fill_failed(oc_sidebar_amiga *sidebar);
+/* A chat of the active list was opened. */
+void oc_sidebar_amiga_fill_opened(oc_sidebar_amiga *sidebar, const char *key);
 /* The archive's storage on first opening; 0 when memory is short. */
 int oc_sidebar_amiga_open_archive(oc_sidebar_amiga *sidebar);
 
@@ -134,7 +160,6 @@ int oc_sidebar_amiga_built_view(const oc_sidebar_amiga *sidebar);
 unsigned int oc_sidebar_amiga_row_count(const oc_sidebar_amiga *sidebar);
 /* Row index (0-based) of a node's user data, or -1 for other rows. */
 int oc_sidebar_amiga_row_of(const oc_sidebar_amiga *sidebar, ULONG data);
-const oc_session_row *oc_sidebar_amiga_row(const oc_sidebar_amiga *sidebar, unsigned int row);
 const char *oc_sidebar_amiga_row_title(const oc_sidebar_amiga *sidebar, unsigned int row);
 /* Session key of a session row of the built view; NULL for other rows. */
 const char *oc_sidebar_amiga_row_key(oc_sidebar_amiga *sidebar, unsigned int row);
@@ -159,9 +184,44 @@ int oc_sidebar_amiga_hit(oc_sidebar_amiga *sidebar, WORD x, WORD y);
  */
 int oc_sidebar_amiga_target(oc_sidebar_amiga *sidebar, WORD x, WORD y, char *key,
     size_t key_capacity, char *title, size_t title_capacity);
-/* A modal EasyRequest on window: body (shown as an argument, never as the
- * format) and buttons ("Yes|No"); 1 when the first button was chosen. */
-int oc_sidebar_amiga_confirm(struct Window *window, const char *body, const char *buttons);
+/*
+ * A question in an EasyRequest that is not modal (A-30 #29, B-W19 #42):
+ * BuildEasyRequestArgs opens it, the window's own event loop waits for its
+ * signal and reads it with SysReqHandler, so the worker, the timers, the
+ * terminal and the hotkeys keep being served while it is open (a modal
+ * EasyRequestArgs held the window's task, and with it every reply the
+ * worker waits for). The body is shown as an argument, never as the
+ * format; body, buttons and the EasyStruct are kept here while it is open.
+ *
+ * Main task only. The requester window lives on the parent's screen and
+ * must be closed (oc_sidebar_amiga_ask_close) before that screen closes;
+ * the caller also closes it when its window goes away.
+ */
+typedef struct oc_sidebar_amiga_ask {
+    struct Window *window;
+    struct EasyStruct easy;
+    ULONG arguments[1];
+    char body[OC_SESSION_TREE_TITLE_CAPACITY + 200U];
+    char buttons[64];
+} oc_sidebar_amiga_ask;
+
+/* 1 when the requester is open now. 0 when one is open already or it
+ * could not be opened (no memory; an alert shown instead): nothing to
+ * answer then, the caller treats it as declined. */
+int oc_sidebar_amiga_ask_open(oc_sidebar_amiga_ask *ask, struct Window *parent,
+    const char *body, const char *buttons);
+int oc_sidebar_amiga_ask_is_open(const oc_sidebar_amiga_ask *ask);
+/* Its window's signal; 0 while none is open. */
+ULONG oc_sidebar_amiga_ask_sigmask(const oc_sidebar_amiga_ask *ask);
+/* After its signal: -1 still open or none open (a stale signal of one
+ * already closed answers nothing); else 1 (first button) or 0 (any other
+ * end), and the requester is freed. Freeing it also clears a signal of its
+ * window still pending, so no later Wait() wakes for it. */
+int oc_sidebar_amiga_ask_take(oc_sidebar_amiga_ask *ask);
+/* Shows the open requester in front (a second "-" while it is open). */
+void oc_sidebar_amiga_ask_front(oc_sidebar_amiga_ask *ask);
+/* Frees an open requester without an answer; safe when none is open. */
+void oc_sidebar_amiga_ask_close(oc_sidebar_amiga_ask *ask);
 
 /* Proof hooks. The drawn session rows as SIDEBARLOG= geometry lines. */
 void oc_sidebar_amiga_write_rows(oc_sidebar_amiga *sidebar, FILE *marker,

@@ -145,14 +145,21 @@ static void test_start_arguments(void)
 static void test_menu(void)
 {
     CHECK(oc_app_menu_pick(0U, 0U) == OC_APP_MENU_SETTINGS);
-    CHECK(oc_app_menu_pick(0U, 1U) == OC_APP_MENU_ABOUT);
-    /* Item 2 is the separator bar. */
-    CHECK(oc_app_menu_pick(0U, 2U) == OC_APP_MENU_NONE);
-    CHECK(oc_app_menu_pick(0U, 3U) == OC_APP_MENU_QUIT);
-    CHECK(oc_app_menu_pick(0U, 4U) == OC_APP_MENU_NONE);
+    /* 0.9.37: Screenshot options between Settings and About. */
+    CHECK(oc_app_menu_pick(0U, 1U) == OC_APP_MENU_SHOT_OPTIONS);
+    CHECK(oc_app_menu_pick(0U, 2U) == OC_APP_MENU_TERMINAL);
+    CHECK(oc_app_menu_pick(0U, 3U) == OC_APP_MENU_UPDATE_CHECK);
+    CHECK(oc_app_menu_pick(0U, 4U) == OC_APP_MENU_UPDATE_OPTIONS);
+    CHECK(oc_app_menu_pick(0U, 5U) == OC_APP_MENU_ABOUT);
+    /* 0.9.38: Check for updates and Update options before About; item 6 is the bar (1.0.17: Gateway terminal is item 2). */
+    CHECK(oc_app_menu_pick(0U, 6U) == OC_APP_MENU_NONE);
+    CHECK(oc_app_menu_pick(0U, 7U) == OC_APP_MENU_QUIT);
+    CHECK(oc_app_menu_pick(0U, 8U) == OC_APP_MENU_NONE);
     CHECK(oc_app_menu_pick(1U, 0U) == OC_APP_MENU_COPY);
     CHECK(oc_app_menu_pick(1U, 1U) == OC_APP_MENU_PASTE);
-    CHECK(oc_app_menu_pick(1U, 2U) == OC_APP_MENU_NONE);
+    /* #122: Edit > Unsent message to input after Paste. */
+    CHECK(oc_app_menu_pick(1U, 2U) == OC_APP_MENU_UNSENT_TO_INPUT);
+    CHECK(oc_app_menu_pick(1U, 3U) == OC_APP_MENU_NONE);
     CHECK(oc_app_menu_pick(2U, 0U) == OC_APP_MENU_NONE);
     /* NOMENU (0x1F) and NOITEM (0x3F) select nothing. */
     CHECK(oc_app_menu_pick(0x1FU, 0x3FU) == OC_APP_MENU_NONE);

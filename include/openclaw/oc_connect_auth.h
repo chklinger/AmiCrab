@@ -55,6 +55,23 @@ oc_result oc_connect_auth_build_request_with_field(
     const char *auth_field,
     const char *auth_token);
 
+/* The same for an explicit scope set: scopes_csv is signed in the v3
+   payload, scopes_json is the request's array; both list the same scopes
+   in the same order (the Gateway rebuilds the payload from the array). */
+oc_result oc_connect_auth_build_request_scoped(
+    char *output,
+    size_t output_capacity,
+    const oc_identity *identity,
+    const char *nonce,
+    const char *timestamp_ms,
+    const char *request_id,
+    const char *client_version,
+    const char *display_name,
+    const char *auth_field,
+    const char *auth_token,
+    const char *scopes_csv,
+    const char *scopes_json);
+
 oc_result oc_connect_auth_parse_hello_auth(
     const char *json,
     size_t json_length,

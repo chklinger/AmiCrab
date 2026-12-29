@@ -1,18 +1,10 @@
 #include <string.h>
 
 #include "openclaw/oc_transcript_style.h"
-#include "openclaw/oc_text.h"
+#include "openclaw/oc_transcript_code.h"
 
-/* line is exactly label followed by ':' (labels come from the catalog). */
-static int line_is(const char *line, const char *label)
-{
-    size_t size;
-    if (line == NULL || label == NULL) return 0;
-    size = strlen(label);
-    return size != 0U && strncmp(line, label, size) == 0 && line[size] == ':' &&
-        line[size + 1U] == '\0';
-}
-
+/* No caller outside its test (the TextEditor highlighter's legacy); kept
+ * on the shared heading list so it cannot drift again. */
 unsigned long oc_transcript_line_style(
     const char *line,
     unsigned long previous_role,
@@ -22,15 +14,14 @@ unsigned long oc_transcript_line_style(
 {
     unsigned long role;
     unsigned long style;
-    int own_label;
+    unsigned int speaker;
     const oc_transcript_style_spec *spec;
     role = previous_role == OC_TRANSCRIPT_ROLE_OWN
         ? OC_TRANSCRIPT_ROLE_OWN : OC_TRANSCRIPT_ROLE_NORMAL;
-    own_label = line_is(line, oc_text(MSG_SPEAKER_USER));
-    if (own_label) role = OC_TRANSCRIPT_ROLE_OWN;
-    else if (line_is(line, oc_text(MSG_SPEAKER_ASSISTANT)) ||
-            line_is(line, oc_text(MSG_SPEAKER_ASSISTANT_LIVE)) || line_is(line, "OpenClaw"))
-        role = OC_TRANSCRIPT_ROLE_NORMAL;
+    /* The one list of headings (oc_transcript_speaker, #31). */
+    speaker = line != NULL ? oc_transcript_speaker(line, strlen(line)) : OC_SPEAKER_NONE;
+    if (speaker == OC_SPEAKER_OWN) role = OC_TRANSCRIPT_ROLE_OWN;
+    else if (speaker == OC_SPEAKER_OTHER) role = OC_TRANSCRIPT_ROLE_NORMAL;
     style = 0UL;
     spec = role == OC_TRANSCRIPT_ROLE_OWN ? user_style : assistant_style;
     if (line != NULL && spec != NULL) {

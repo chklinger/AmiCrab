@@ -130,4 +130,23 @@ oc_worker_result oc_worker_job_terminate_locally(oc_worker_job *job, long code);
  * Unknown policies behave like BELOW_CALLER. */
 long oc_worker_child_priority(long caller_priority, oc_worker_priority_policy policy);
 
+/*
+ * Shutdown wait of a worker (B-W1), the portable part: counts the ticks
+ * waited and splits them into rounds of `round_ticks` (0 acts as 1). A
+ * worker's storage and code must stay until its process has exited, so the
+ * wait never gives up and never kills; each expired round is the caller's
+ * cue to send the cancel signal again and to tell the user why AmiCrab
+ * still waits.
+ */
+typedef struct oc_worker_stop_clock {
+    unsigned long round_ticks;
+    unsigned long in_round;
+    unsigned long rounds;
+} oc_worker_stop_clock;
+
+void oc_worker_stop_clock_init(oc_worker_stop_clock *clock, unsigned long round_ticks);
+/* Adds `ticks` waited; returns 1 when that completed a round (at most one
+ * per call, the rest carries over), else 0. NULL returns 0. */
+int oc_worker_stop_clock_advance(oc_worker_stop_clock *clock, unsigned long ticks);
+
 #endif

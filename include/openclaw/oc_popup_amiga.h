@@ -11,11 +11,15 @@
  * has no pop-up menu class), placed and driven by oc_popup.h. The title
  * names the target; entries are chosen by releasing the right button on
  * one or by clicking it. Escape, a click elsewhere, the menu losing
- * activation, or 30 s without a choice cancel it.
+ * activation, or 30 s without a choice cancel it. The 30 s are a
+ * timer.device request of the menu's own (B-W10 #33), so they also end a
+ * menu that never became active (no INTUITICKS, no INACTIVEWINDOW); when
+ * that timer cannot be opened the menu is not shown (-1).
  *
- * Modal and self-contained: the borderless window and the screen's
- * DrawInfo exist only during the call and are released before it
- * returns. The menu uses the parent window's screen and font.
+ * Modal and self-contained: the borderless window, the screen's DrawInfo
+ * and the timer (its port, signal bit and request) exist only during the
+ * call and are released before it returns. The menu uses the parent
+ * window's screen and font.
  *
  * It never holds up the caller's work: any of interrupt_signals (e.g. the
  * chat worker's port) cancels it at once, before its input is read, and

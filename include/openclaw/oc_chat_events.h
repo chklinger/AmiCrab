@@ -143,6 +143,9 @@ typedef struct oc_ce_job_input {
     unsigned int history_pages;
     /* turn.connect_failed: the Gateway could not be reached at all. */
     int connect_failed;
+    /* turn.request_refused: the Gateway answered the last request ok:false
+     * (not a timeout, lost connection, or cancellation). */
+    int request_refused;
     /* This command was the automatic reconnect attempt. */
     int auto_reconnect;
 } oc_ce_job_input;
@@ -241,6 +244,15 @@ unsigned long oc_ce_list_status(int archive_view, int has_rows);
 
 /* A run event that ends the run. */
 int oc_ce_run_ends(oc_chat_run_event_kind kind);
+
+/*
+ * The sessions.describe check before a restored chat's history (worker):
+ * 1 when its outcome lets the history load unchecked, which is only the
+ * Gateway's refusal of the request (an older Gateway without the method,
+ * review A-09). A missing chat is an answer (session null), not a refusal;
+ * a timeout, lost connection, or cancellation still ends the job.
+ */
+int oc_ce_describe_skipped(oc_worker_outcome outcome, int refused);
 /* The SEND command's result as the outbox takes it: when the session ended
  * under it (terminal CANCELLED), a written message is uncertain. */
 oc_chat_send_result oc_ce_send_result(oc_worker_event_kind kind, oc_worker_outcome outcome,

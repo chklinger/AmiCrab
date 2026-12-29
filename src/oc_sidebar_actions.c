@@ -82,6 +82,58 @@ oc_session_archive_verdict oc_sa_prepare(const oc_session_roster *roster, const 
         target);
 }
 
+int oc_sa_same_link(const oc_chat_amiga_config *asked, const oc_chat_amiga_config *now)
+{
+    return strcmp(asked->host, now->host) == 0 && asked->port == now->port &&
+        (asked->secure != 0) == (now->secure != 0) &&
+        strcmp(asked->tls_fingerprint, now->tls_fingerprint) == 0 &&
+        strcmp(asked->gateway_id, now->gateway_id) == 0 &&
+        strcmp(asked->identity_path, now->identity_path) == 0 &&
+        strcmp(asked->credential_path, now->credential_path) == 0 &&
+        strcmp(asked->token_path, now->token_path) == 0;
+}
+
+oc_sa_confirmed oc_sa_confirm_archive(int same_link, oc_sa_gate gate,
+    const oc_session_roster *roster, const oc_chat_outbox *outbox,
+    const oc_session_archive_target *asked, oc_session_archive_target *fresh,
+    oc_session_archive_verdict *verdict)
+{
+    oc_session_archive_verdict now;
+    memset(fresh, 0, sizeof(*fresh));
+    *verdict = OC_SESSION_ARCHIVE_OK;
+    /* Another server or pairing: nothing from this roster is trusted. */
+    if (!same_link) return OC_SA_CONFIRMED_CHANGED;
+    if (gate != OC_SA_GO) return OC_SA_CONFIRMED_GATE;
+    now = oc_sa_prepare(roster, asked->key, 1, outbox, fresh);
+    *verdict = now;
+    if (now != OC_SESSION_ARCHIVE_OK) return OC_SA_CONFIRMED_REFUSED;
+    if (strcmp(fresh->session_id, asked->session_id) != 0 ||
+            strcmp(fresh->lifecycle, asked->lifecycle) != 0) {
+        memset(fresh, 0, sizeof(*fresh));
+        return OC_SA_CONFIRMED_CHANGED;
+    }
+    return OC_SA_CONFIRMED_GO;
+}
+
+int oc_sa_asked_changed(const oc_session_archive_target *asked,
+    const oc_chat_session_entry *rows, unsigned int count)
+{
+    unsigned int i;
+    if (asked == NULL || rows == NULL || asked->key[0] == '\0') return 0;
+    for (i = 0U; i < count; i++) {
+        if (!oc_session_keys_equal(rows[i].key, asked->key)) continue;
+        return strcmp(rows[i].session_id, asked->session_id) != 0 ||
+            strcmp(rows[i].lifecycle, asked->lifecycle) != 0;
+    }
+    return 0;
+}
+
+int oc_sa_confirm_answer(long result)
+{
+    if (result == -2L) return -1;
+    return result == 1L ? 1 : 0;
+}
+
 void oc_sa_patch_texts_of(int archive, oc_sa_patch_texts *texts)
 {
     texts->started = archive ? MSG_ARCHIVING : MSG_RESTORING;
@@ -326,6 +378,11 @@ void oc_sa_nav_page_merged(oc_sa_nav *nav, int list_view, unsigned int *auto_mor
     }
 }
 
+void oc_sa_nav_want_more(oc_sa_nav *nav, int wanted)
+{
+    nav->want_more = wanted != 0;
+}
+
 int oc_sa_nav_take_more(oc_sa_nav *nav)
 {
     if (!nav->want_more || nav->view != OC_SIDEBAR_ACTIVE) return 0;
@@ -362,6 +419,14 @@ void oc_sa_nav_patch_done(oc_sa_nav *nav, oc_sidebar_lists *lists, oc_worker_out
         oc_session_keys_equal(target->key, open_key), from, nav->view, result);
     if (result->open_main) oc_sa_nav_open_main_later(nav, &lists->active);
     if (result->reload_view) nav->want_view_load = 1;
+}
+
+int oc_sa_nav_archive_changed(oc_sa_nav *nav, oc_sidebar_lists *lists)
+{
+    lists->stale[OC_SIDEBAR_ACTIVE] = 1;
+    if (nav->view != OC_SIDEBAR_ACTIVE) return 0;
+    nav->want_view_load = 1;
+    return 1;
 }
 
 void oc_sa_nav_trap(oc_sa_nav *nav, int trapped)

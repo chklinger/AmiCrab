@@ -46,6 +46,22 @@ typedef struct oc_launch_spec {
 
 oc_launch_result oc_launch_detached(const oc_launch_spec *spec);
 
+/*
+ * The identity of a launched child (review4 #8): its process and the
+ * seglist DOS runs in it (the CLI's cli_Module, and pr_SegList entry 3 where
+ * the seg array has one; see oc_update_watch_is_own).
+ * Both are freed and may be reused once the child exits, so a caller that
+ * must not signal anybody else checks both, under Forbid, at every look
+ * and stops trusting the identity the first time it is not found.
+ */
+typedef struct oc_launch_child {
+    void *process;
+    unsigned long seglist;
+} oc_launch_child;
+
+/* oc_launch_detached that also fills *child (zeroed when no child). */
+oc_launch_result oc_launch_detached_child(const oc_launch_spec *spec, oc_launch_child *child);
+
 /* Nonzero while a task with this exact name exists. */
 int oc_launch_is_running(const char *process_name);
 

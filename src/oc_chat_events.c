@@ -160,9 +160,12 @@ void oc_ce_plan_job(const oc_ce_job_input *input, oc_ce_job_plan *plan)
     } else if (job == OC_CHAT_AMIGA_JOB_ARCHIVE) {
         /* Refused, failed, or cancelled: the archive result reported it
          * and nothing left the list. */
-    } else if (job == OC_CHAT_AMIGA_JOB_SESSIONS && input->sessions_archived) {
+    } else if (job == OC_CHAT_AMIGA_JOB_SESSIONS && input->sessions_archived &&
+            input->outcome == OC_WORKER_OUTCOME_FAILED && input->request_refused) {
         /* No archive list: an older Gateway rejects "archived" in
-         * sessions.list. Nothing is simulated. */
+         * sessions.list. Nothing is simulated. Only that refusal counts; a
+         * timeout, lost connection, or cancellation of the archive list
+         * ends like any list's (review A-17). */
         plan->action = OC_CE_ACTION_ARCHIVE_UNAVAILABLE;
         status(plan, OC_CE_STATUS_ERROR, MSG_ARCHIVE_NOT_LOADED);
     } else if (input->outcome == OC_WORKER_OUTCOME_CANCELLED && job == OC_CHAT_AMIGA_JOB_RENAME) {
@@ -203,6 +206,11 @@ unsigned long oc_ce_list_status(int archive_view, int has_rows)
 {
     if (archive_view) return has_rows ? MSG_ARCHIVE_READONLY : MSG_ARCHIVE_EMPTY;
     return has_rows ? MSG_READY : MSG_NO_SESSIONS;
+}
+
+int oc_ce_describe_skipped(oc_worker_outcome outcome, int refused)
+{
+    return outcome == OC_WORKER_OUTCOME_FAILED && refused;
 }
 
 int oc_ce_run_ends(oc_chat_run_event_kind kind)

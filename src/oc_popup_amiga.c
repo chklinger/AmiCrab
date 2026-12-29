@@ -8,6 +8,7 @@
 #include <proto/graphics.h>
 #include <proto/intuition.h>
 
+#include "openclaw/oc_chat_timer_amiga.h"
 #include "openclaw/oc_popup_amiga.h"
 
 static void draw(struct Window *popup, const UWORD *pens, const char *title,
@@ -68,9 +69,12 @@ int oc_popup_amiga_run(struct Window *parent, WORD screen_x, WORD screen_y,
     oc_popup_place place;
     oc_popup_state state;
     oc_popup_wake wake;
+    oc_chat_timer_amiga deadline;
     long item_widths[OC_POPUP_ITEMS];
     unsigned int i;
     ULONG popup_signal;
+    ULONG deadline_signal;
+    ULONG received;
     WORD line;
     if (interrupted != NULL) *interrupted = 0;
     if (parent == NULL || count == 0U || count > OC_POPUP_ITEMS) return -1;
@@ -89,8 +93,20 @@ int oc_popup_amiga_run(struct Window *parent, WORD screen_x, WORD screen_y,
             (long)screen->Width, (long)screen->Height))
         return -1;
     line = (WORD)place.line;
+    /* B-W10 (#33): the 30 s limit must not depend on INTUITICKS, which
+     * only an active window gets. The menu's own timer request ends it
+     * even when it never became active; without one it is not opened
+     * (fail closed: no menu that could hold the caller indefinitely). */
+    memset(&deadline, 0, sizeof(deadline));
+    if (!oc_chat_timer_amiga_open(&deadline)) {
+        oc_chat_timer_amiga_close(&deadline);
+        return -1;
+    }
     info = GetScreenDrawInfo(screen);
-    if (info == NULL) return -1;
+    if (info == NULL) {
+        oc_chat_timer_amiga_close(&deadline);
+        return -1;
+    }
     popup = OpenWindowTags(NULL,
         WA_CustomScreen, (ULONG)screen,
         WA_Left, (ULONG)place.left,
@@ -107,6 +123,7 @@ int oc_popup_amiga_run(struct Window *parent, WORD screen_x, WORD screen_y,
         TAG_END);
     if (popup == NULL) {
         FreeScreenDrawInfo(screen, info);
+        oc_chat_timer_amiga_close(&deadline);
         return -1;
     }
     if (measure->Font != NULL) SetFont(popup->RPort, measure->Font);
@@ -114,10 +131,14 @@ int oc_popup_amiga_run(struct Window *parent, WORD screen_x, WORD screen_y,
     draw(popup, info->dri_Pens, title, items, count, line, state.hover);
     if (shown != NULL) shown(user, popup, (int)line, count);
     popup_signal = 1UL << popup->UserPort->mp_SigBit;
+    deadline_signal = oc_chat_timer_amiga_sigmask(&deadline);
+    oc_chat_timer_amiga_arm(&deadline, OC_POPUP_DEADLINE_TICKS);
     while (!state.done) {
-        /* Other signals than these two stay pending for the caller. */
-        oc_popup_wake_split(&wake, (unsigned long)Wait(popup_signal | interrupt_signals),
-            (unsigned long)popup_signal, (unsigned long)interrupt_signals);
+        /* Other signals than these stay pending for the caller; the
+         * deadline's bit is the menu's own (a fresh port's). */
+        received = Wait(popup_signal | deadline_signal | interrupt_signals);
+        oc_popup_wake_split(&wake, (unsigned long)received,
+            (unsigned long)(popup_signal | deadline_signal), (unsigned long)interrupt_signals);
         if (wake.interrupt) {
             /* Cancelled before any of the menu's input is read; the
              * caller's Wait() sees its signals again at once. */
@@ -149,9 +170,15 @@ int oc_popup_amiga_run(struct Window *parent, WORD screen_x, WORD screen_y,
             if (oc_popup_input(&state, event, item, outside, (unsigned int)code))
                 draw(popup, info->dri_Pens, title, items, count, line, state.hover);
         }
+        /* Input read first: a choice made at the deadline still counts. */
+        if (!state.done && (received & deadline_signal) != 0UL &&
+                oc_chat_timer_amiga_take(&deadline))
+            (void)oc_popup_input(&state, OC_POPUP_DEADLINE, -1, 0, 0U);
     }
     CloseWindow(popup);
     FreeScreenDrawInfo(screen, info);
+    /* Aborts and collects a request still pending, then frees it all. */
+    oc_chat_timer_amiga_close(&deadline);
     if (shown != NULL) shown(user, NULL, 0, 0U);
     if (interrupted != NULL) *interrupted = state.interrupted;
     return state.result;

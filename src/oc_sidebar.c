@@ -15,6 +15,17 @@ static const unsigned char glyph[OC_SIDEBAR_GLYPH_H] = {
     0x7F  /* ####### */
 };
 
+/* #116: the outline without sand (activity without a known run). */
+static const unsigned char glyph_unidentified[OC_SIDEBAR_GLYPH_H] = {
+    0x7F, /* ####### */
+    0x22, /* .#...#. */
+    0x14, /* ..#.#.. */
+    0x08, /* ...#... */
+    0x14, /* ..#.#.. */
+    0x22, /* .#...#. */
+    0x7F  /* ####### */
+};
+
 static void copy_bounded(char *output, size_t capacity, const char *input)
 {
     size_t length;
@@ -185,6 +196,58 @@ const char *oc_sidebar_row_mode_id(const oc_session_tree *tree, const oc_session
     return buffer;
 }
 
+static void key_hashes(const char *key, oc_sidebar_row_id *id)
+{
+    unsigned long a;
+    unsigned long b;
+    a = 2166136261UL;
+    b = 5381UL;
+    for (; *key != '\0'; key++) {
+        a = ((a ^ (unsigned long)(unsigned char)*key) * 16777619UL) & 0xFFFFFFFFUL;
+        b = ((b * 33UL) + (unsigned long)(unsigned char)*key) & 0xFFFFFFFFUL;
+    }
+    id->a = a;
+    id->b = b;
+}
+
+static int same_id(const oc_sidebar_row_id *x, const oc_sidebar_row_id *y)
+{
+    return x->a == y->a && x->b == y->b;
+}
+
+void oc_sidebar_row_id_of(const oc_session_tree *tree, const oc_session_roster *roster,
+    unsigned int row, oc_sidebar_row_id *id)
+{
+    const oc_session_row *item;
+    id->a = 0UL;
+    id->b = 0UL;
+    item = &tree->rows[row];
+    if (item->kind != OC_SESSION_ROW_SESSION || item->entry >= roster->count) return;
+    key_hashes(roster->entries[item->entry].key, id);
+}
+
+const char *oc_sidebar_row_mode_id_kept(const oc_session_tree *tree,
+    const oc_session_roster *roster, unsigned int row, const oc_sidebar_row_id *kept,
+    char *buffer, size_t capacity)
+{
+    const oc_session_row *item;
+    oc_sidebar_row_id now;
+    unsigned int i;
+    item = &tree->rows[row];
+    if (item->kind != OC_SESSION_ROW_SESSION)
+        return oc_sidebar_row_mode_id(tree, roster, row, buffer, capacity);
+    /* Usually still in its place. */
+    if (item->entry < roster->count) {
+        key_hashes(roster->entries[item->entry].key, &now);
+        if (same_id(&now, kept)) return roster->entries[item->entry].key;
+    }
+    for (i = 0U; i < roster->count; i++) {
+        key_hashes(roster->entries[i].key, &now);
+        if (same_id(&now, kept)) return roster->entries[i].key;
+    }
+    return NULL;
+}
+
 int oc_sidebar_row_expanded(const oc_sidebar_modes *modes, const oc_session_tree *tree,
     const oc_session_roster *roster, unsigned int row)
 {
@@ -237,6 +300,21 @@ int oc_sidebar_more_text(const oc_session_roster *roster, char *output, size_t c
     return 1;
 }
 
+int oc_sidebar_full_text(const oc_session_roster *roster, char *output, size_t capacity)
+{
+    char shown[12];
+    if (roster == NULL || !oc_session_roster_full(roster)) return 0;
+    (void)oc_text_number(shown, (unsigned long)roster->count);
+    if (roster->total > (unsigned long)roster->count) {
+        char total[12];
+        (void)oc_text_format(output, capacity, MSG_TREE_FULL_COUNT, shown,
+            oc_text_number(total, roster->total));
+    } else {
+        (void)oc_text_format(output, capacity, MSG_TREE_FULL, shown, NULL);
+    }
+    return 1;
+}
+
 unsigned int oc_sidebar_row_height(unsigned int window_font, unsigned int screen_font,
     unsigned int draw_info_font, unsigned int seen_font)
 {
@@ -275,7 +353,8 @@ int oc_sidebar_text_top(const oc_sidebar_box *bounds, int text_height)
     return bounds->min_y + (height > text_height ? (height - text_height) / 2 : 0);
 }
 
-int oc_sidebar_glyph_span(int row, int *column, int x, int max_x, int *from, int *to)
+static int glyph_span(const unsigned char *glyph, int row, int *column, int x, int max_x,
+    int *from, int *to)
 {
     int start;
     if (row < 0 || row >= OC_SIDEBAR_GLYPH_H) return 0;
@@ -296,6 +375,17 @@ int oc_sidebar_glyph_span(int row, int *column, int x, int max_x, int *from, int
         return 1;
     }
     return 0;
+}
+
+int oc_sidebar_glyph_span(int row, int *column, int x, int max_x, int *from, int *to)
+{
+    return glyph_span(glyph, row, column, x, max_x, from, to);
+}
+
+int oc_sidebar_glyph_span_unidentified(int row, int *column, int x, int max_x, int *from,
+    int *to)
+{
+    return glyph_span(glyph_unidentified, row, column, x, max_x, from, to);
 }
 
 /* --- Row marks: unread, activity and automatic titles --------------------- */
@@ -468,4 +558,10 @@ int oc_sidebar_marks_synced(oc_sidebar_marks *marks, unsigned int changed, int r
     if (changed == 0U) return 0;
     if (redrawn) marks->redraws++;
     return 1;
+}
+
+int oc_sidebar_marks_running(const oc_sidebar_marks *marks, const oc_chat_outbox *outbox,
+    const char *key)
+{
+    return oc_chat_activity_running(&marks->activity, outbox, key);
 }

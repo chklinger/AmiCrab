@@ -1,4 +1,9 @@
+build/native/obj/oc_heap_amiga.o
+build/native/obj/oc_heap.o
 build/native/obj/openclaw_node.o
+build/native/obj/oc_token_file.o
+build/native/obj/oc_token_store_amiga.o
+build/native/obj/oc_token_store.o
 build/native/obj/oc_device_name.o
 build/native/obj/oc_drbg.o
 build/native/obj/oc_node_status_amiga.o
@@ -24,6 +29,8 @@ build/native/obj/oc_update_amiga.o
 build/native/obj/oc_png.o
 build/native/obj/oc_amiga_path.o
 build/native/obj/oc_node_platform_amiga.o
+build/native/obj/oc_screen_grab_amiga.o
+build/native/obj/oc_shot.o
 build/native/obj/oc_tls.o
 build/native/obj/oc_ws_amiga.o
 build/native/obj/oc_socket_amiga.o
@@ -31,5 +38,6 @@ build/native/obj/oc_node_session_amiga.o
 build/native/obj/oc_connection.o
 build/native/obj/oc_worker.o
 build/native/obj/oc_worker_amiga.o
+build/native/obj/oc_pairing.o
 build/native/obj/monocypher.o
 build/native/obj/monocypher-ed25519.o

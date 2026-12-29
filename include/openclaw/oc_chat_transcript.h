@@ -6,6 +6,8 @@
 #include "openclaw/oc_chat.h"
 #include "openclaw/oc_chat_outbox.h"
 #include "openclaw/oc_history.h"
+#include "openclaw/oc_chat_thumbs.h"
+#include "openclaw/oc_transcript_figure.h"
 
 /*
  * What the chat window's transcript shows (platform-free). From top to
@@ -21,6 +23,9 @@
  *   pending   the open chat's messages that were never written, in FIFO
  *             order ("You (waiting):" / "You (held):")
  *
+ * Markdown fenced code blocks of any of them are marked as code lines
+ * without their fences (oc_transcript_code.h, 0.9.38).
+ *
  * The state owns the history and the local entries (malloc'd, freed by
  * oc_ct_free). It never draws: oc_ct_contents builds the text, the
  * window hands it to the painter (oc_transcript_amiga) and decides how the
@@ -29,6 +34,16 @@
 
 /* Header marker and "no messages" text, each with its blank line. */
 #define OC_CT_MARKER_CAPACITY 160U
+/* The line a picture shows after its text: a figure marker and the mark. */
+/* A picture line, or a file line "[File: <name>]" (0.9.35). */
+#define OC_CT_PICTURE_LINE_CAPACITY (OC_FIGURE_MARKER_CAPACITY + 64U + OC_CHAT_ATTACH_LABEL_CAPACITY)
+
+/* Pictures one own or pending message shows (OC_CHAT_ATTACH_PER_MESSAGE). */
+#define OC_CT_PICTURES_MAX OC_CHAT_ATTACH_PER_MESSAGE
+/* Lines a history message's pictures take at most: one per listed
+ * picture and the count of the rest. */
+#define OC_CT_ITEM_PICTURE_LINES (OC_CHAT_MEDIA_PER_MESSAGE + 1U)
+
 /* The local entries start at this capacity and double. */
 #define OC_CT_LOCAL_INITIAL 1024U
 
@@ -141,16 +156,75 @@ int oc_ct_paged_complete(const oc_chat_transcript *ct);
 
 /* MSG_ id of the header marker; 0 before any page arrived. */
 unsigned long oc_ct_marker_id(const oc_chat_transcript *ct);
+/*
+ * The user's own message as it is sent: oc_ct_append_entry, and with
+ * picture the mark "[Screenshot]" on a line after the text (alone when
+ * there is no text). 0 when memory is short (nothing is appended).
+ */
+int oc_ct_append_own(oc_chat_transcript *ct, const char *speaker, const char *text,
+    int picture);
+
+/*
+ * The same with the picture's preview (0.9.30): thumb_id (an oc_chat_thumbs
+ * id; 0: none) of thumb_height pixels shows as a figure line
+ * (oc_transcript_figure.h) holding the mark. Text bytes that would form a
+ * marker are scrubbed, as in every local entry.
+ */
+int oc_ct_append_own_figure(oc_chat_transcript *ct, const char *speaker, const char *text,
+    int picture, unsigned long thumb_id, unsigned int thumb_height);
+/*
+ * The same with several pictures (0.9.32): one picture line per picture
+ * in order, thumb_ids[i] (0: the plain mark) of thumb_heights[i] pixels.
+ * count 0 is oc_ct_append_entry. At most OC_CT_PICTURES_MAX pictures.
+ */
+int oc_ct_append_own_figures(oc_chat_transcript *ct, const char *speaker, const char *text,
+    unsigned int count, const unsigned long *thumb_ids, const unsigned int *thumb_heights);
+/*
+ * The same with files among them (0.9.35): attachment i is a file when
+ * labels[i] is not NULL; its line is "[File: <label>]" (MSG_FILE_MARK,
+ * the file's own name in the Amiga charset), never a figure.
+ */
+int oc_ct_append_own_items(oc_chat_transcript *ct, const char *speaker, const char *text,
+    unsigned int count, const unsigned long *thumb_ids, const unsigned int *thumb_heights,
+    const char *const *labels);
+/*
+ * The Gateway's lines for stored files ("[media attached: media://inbound/
+ * notes---<id>.txt]", also "[media attached 1/2: ... (text/plain)]") are
+ * shown as "[File: notes.txt]", in place (0.9.35). Returns how many.
+ */
+unsigned int oc_ct_media_lines(char *text);
 /* The marker text with its blank line ("" before any page arrived). */
 const char *oc_ct_marker(oc_chat_transcript *ct);
 /*
  * The open chat's QUEUED and HELD messages in FIFO order, each as
  * "<label>:\n<text>\n\n" in the Amiga charset ("?" for text that cannot be
- * converted). malloc'd; NULL when there are none or memory is short (which
+ * converted); a message with a picture shows the mark "[Screenshot]" after
+ * its text, a file "[File: <name>]" (0.9.35). malloc'd; NULL when there are none or memory is short (which
  * only hides them).
  */
 char *oc_ct_pending_block(const oc_chat_outbox *outbox, const char *session_key);
-/* marker + history + local + pending, malloc'd; NULL when memory is short. */
-char *oc_ct_contents(oc_chat_transcript *ct, const oc_chat_outbox *outbox, const char *session_key);
+
+/* The same; a message's picture shows its preview from thumbs (may be
+ * NULL) when the open chat has it. The message's attachment is taken as
+ * the id of its one picture (the form before 0.9.32). */
+char *oc_ct_pending_block_with(const oc_chat_outbox *outbox, const char *session_key,
+    oc_chat_thumbs *thumbs);
+/* The same, the attachment being a group of attach (0.9.32): one picture
+ * line per picture of the message, in order. attach NULL is
+ * oc_ct_pending_block_with. */
+char *oc_ct_pending_block_pictures(const oc_chat_outbox *outbox, const char *session_key,
+    oc_chat_thumbs *thumbs, const oc_chat_attach *attach);
+/*
+ * marker + history + local + pending, malloc'd; NULL when memory is short.
+ * A history message with images shows one picture line per image, in
+ * order (its preview, a picture still to be loaded, or the mark), at most
+ * OC_CHAT_MEDIA_PER_MESSAGE of them, and the count of the rest.
+ */
+char *oc_ct_contents(oc_chat_transcript *ct, const oc_chat_outbox *outbox, const char *session_key,
+    oc_chat_thumbs *thumbs);
+/* The same with the outbox messages' pictures from attach (may be NULL,
+ * see oc_ct_pending_block_pictures). */
+char *oc_ct_contents_with(oc_chat_transcript *ct, const oc_chat_outbox *outbox,
+    const char *session_key, oc_chat_thumbs *thumbs, const oc_chat_attach *attach);
 
 #endif

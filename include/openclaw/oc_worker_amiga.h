@@ -75,6 +75,25 @@ unsigned long oc_amiga_worker_dispatch(struct MsgPort *parent_port);
 /* Nonzero once the job is IDLE and the worker process has exited. */
 int oc_amiga_worker_finished(oc_amiga_worker *worker);
 
+/*
+ * Shutdown wait (B-W1): cancels a busy job, then dispatches `port` until the
+ * worker process has exited, polling every two ticks. Nothing is freed or
+ * killed: the worker's storage, port and code must stay valid until it is
+ * gone. Instead, every `round_ticks` (1/50 s) without an exit the cancel
+ * signal goes out again (a blocking bsdsocket call may have consumed the
+ * first one) and `overdue` (may be NULL) is called with the number of
+ * expired rounds, so the caller can say why AmiCrab still waits. Returns
+ * that number; 0 means the worker ended within the first round.
+ */
+#define OC_AMIGA_WORKER_STOP_ROUND_TICKS 250UL
+typedef void (*oc_amiga_worker_overdue_fn)(void *user, unsigned long rounds);
+unsigned long oc_amiga_worker_stop(
+    oc_amiga_worker *worker,
+    struct MsgPort *port,
+    unsigned long round_ticks,
+    oc_amiga_worker_overdue_fn overdue,
+    void *overdue_user);
+
 /* Worker side, callable from the body. */
 const oc_worker_request *oc_amiga_worker_request(const oc_amiga_worker_context *context);
 int oc_amiga_worker_cancel_requested(const oc_amiga_worker_context *context);

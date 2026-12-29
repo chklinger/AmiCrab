@@ -12,18 +12,29 @@ Ein natives Chatfenster und ein Hintergrund-Node für ein OpenClaw
 Gateway auf klassischen Amigas. Neu hier? Beginne mit den
 Voraussetzungen und folge den Kapiteln der Reihe nach.
 
-@{" 1  Voraussetzungen              " LINK Requirements}
-@{" 2  Installation und Update      " LINK Installation}
-@{" 3  Verbindung zum Gateway       " LINK Connection}
-@{" 4  Das Chatfenster              " LINK Chat}
-@{" 5  Der Hintergrund-Node         " LINK Node}
-@{" 6  Sprache (Deutsch / Englisch) " LINK Language}
-@{" 7  Fehlersuche                  " LINK Troubleshooting}
-@{" 8  Autor, Credits und Lizenzen  " LINK Credits}
+@{" 1  Voraussetzungen                 " LINK Requirements}
+@{" 2  Installation und Update         " LINK Installation}
+@{" 2a Manuelles Update von 0.9.25   " LINK Upgrade0925}
+@{" 2b Online-Update                 " LINK OnlineUpdate}
+@{" 3  Verbindung zum Gateway          " LINK Connection}
+@{" 4  Das Chatfenster                 " LINK Chat}
+@{" 4a Senden und ungesendete Nachr. " LINK Sending}
+@{" 4b Die Chatliste (Seitenleiste)  " LINK Sidebar}
+@{" 4c Fensterbereiche anpassen      " LINK Panes}
+@{" 4d Anhänge und Drag & Drop       " LINK Attachments}
+@{" 4e Screenshots                   " LINK Screenshots}
+@{" 4f Das Gateway-Terminal          " LINK Terminal}
+@{" 5  Das Einstellungsfenster         " LINK Settings}
+@{" 6  Der Hintergrund-Node            " LINK Node}
+@{" 7  Menüs und Tastenkürzel          " LINK Keys}
+@{" 8  Sprache (Deutsch / Englisch)    " LINK Language}
+@{" 9  Fehlersuche                     " LINK Troubleshooting}
+@{" 10 Autor, Credits und Lizenzen     " LINK Credits}
 
-Menüs: Projekt > Einstellungen ... (Rechts-Amiga+E), Projekt > Über
-AmiCrab ..., Projekt > Beenden (Rechts-Amiga+Q); Bearbeiten > Kopieren
-(Rechts-Amiga+C), Bearbeiten > Einfügen (Rechts-Amiga+V).
+Schnellstart: installieren (Kapitel 2), unter Projekt > Einstellungen
+... > Verbindung Adresse, Port und Gateway-Token eintragen, Benutzen
+wählen, eine Nachricht senden und diesen Amiga am Gateway freigeben
+(Kapitel 3).
 @endnode
 
 @node Requirements "Voraussetzungen"
@@ -37,8 +48,12 @@ AmiCrab ..., Projekt > Beenden (Rechts-Amiga+Q); Bearbeiten > Kopieren
   Amiga; halte Adresse und Port deines eigenen Gateways bereit.
 - Nur für verschlüsselte wss://-Verbindungen: die AmiSSL-5-Laufzeit
   (das Programm ist gegen AmiSSL 5.27 gebaut) und der bestätigte
-  SHA-256-Fingerabdruck des Gateway-Zertifikats.
+  SHA-256-Fingerabdruck des Gateway-Zertifikats. Das Online-Update von
+  den GitHub-Releases braucht ebenfalls AmiSSL 5.
 - Zum Lesen dieser Anleitung aus dem Programm: SYS:Utilities/MultiView.
+- Für das Online-Update: LhA (C:LhA oder LHA= in den Update-
+  Einstellungen).
+- Für die Screenshot-Tastenkürzel: commodities.library.
 
 Der Gateway-Token ist geheim. Nicht in Screenshots, Logs oder
 Fehlerberichten zeigen.
@@ -49,22 +64,26 @@ Fehlerberichten zeigen.
 @node Installation "Installation und Update"
 @{b}Installation@{ub}
 
-Entpacke das Workbench-Archiv vollständig, öffne die entstandene
-Schublade und doppelklicke auf Install. Es nutzt den Commodore
-Installer deines Systems (SYS:System/Installer oder C:Installer; die
-Workbench findet beide). Die Schublade bekommt ein Schubladensymbol, wenn
-sie noch keines hat; ein vorhandenes, auch dein eigenes, bleibt.
+1. Entpacke das Workbench-Archiv vollständig, etwa mit
+   lha x AmiCrab-<Version>-Workbench.lha RAM:
+2. Öffne die entstandene Schublade und doppelklicke auf Install. Es
+   nutzt den Commodore Installer deines Systems (SYS:System/Installer
+   oder C:Installer; die Workbench findet beide).
+3. Wähle die Benutzerstufe (Novice, Average, Expert) und ob wirklich
+   installiert oder nur gezeigt werden soll, was geschähe (Pretend-
+   Modus).
+4. Wähle den Installationsort. AmiCrab bekommt in der gewählten
+   Schublade seine eigene Schublade AmiCrab; vorgeschlagen ist
+   SYS:Tools, also SYS:Tools/AmiCrab. Jeder Datenträger geht, auch mit
+   Leerzeichen im Namen (die Stufe Novice nimmt den Vorschlag). Wählst
+   du die Schublade einer vorhandenen Installation, wird sie an Ort und
+   Stelle aktualisiert. Vor dem Kopieren sagt der Installer, ob die
+   Schublade neu angelegt oder aktualisiert wird.
+5. Ab Stufe Average fragt er nach dem Vertrauensmodus des Node (SAFE
+   oder TRUSTED, siehe @{"Der Hintergrund-Node" LINK Node}).
 
-Der Installer fragt nach der Benutzerstufe (Novice, Average, Expert) und
-nach dem Installationsort. AmiCrab bekommt in der gewählten Schublade
-seine eigene Schublade AmiCrab; vorgeschlagen ist SYS:Tools, also
-SYS:Tools/AmiCrab. Jeder Datenträger geht, auch mit Leerzeichen im Namen
-(die Stufe Novice nimmt den Vorschlag). Wählst du die Schublade einer
-vorhandenen Installation, wird sie an Ort und Stelle aktualisiert. Er kann zeigen, was er tun würde, ohne etwas zu schreiben (Pretend-
-Modus), und sagt vor dem Kopieren, ob die Schublade neu angelegt oder
-aktualisiert wird. Ab Stufe Average fragt er nach dem Vertrauensmodus
-des Node (SAFE oder TRUSTED, siehe
-@{"Der Hintergrund-Node" LINK Node}).
+Die Schublade bekommt ein Schubladensymbol, wenn sie noch keines hat;
+ein vorhandenes, auch dein eigenes, bleibt.
 
 Kein Commodore Installer vorhanden? Öffne eine Shell, wechsle mit CD in
 die entpackte Schublade und gib eines davon ein:
@@ -92,16 +111,36 @@ danach aus der installierten Schublade, nicht aus dem Archiv.
   Catalogs/deutsch/OpenClaw.catalog   deutsche Oberfläche
 
 Start-OpenClawNode, Stop-OpenClawNode und Uninstall-AmiCrab schreibt der
-Installer genau für diese Schublade.
+Installer genau für diese Schublade. In der Paketschublade liegt außerdem
+AmiCrab-Install.guide, eine deutsche Installationshilfe; sie wird nicht
+in die installierte Schublade kopiert.
 
 @{b}Update@{ub}
 
 Beende den Chat, starte den Installer des neuen Pakets und wähle die
-Schublade deiner Installation (bis 0.9.21: SYS:Tools/OpenClaw). Ein Update
-ersetzt nie Geräteidentität, Zugangsdaten, Tokens oder
+Schublade deiner Installation (bis 0.9.21: SYS:Tools/OpenClaw). Der
+Installer stoppt den laufenden Node dieser Schublade, bevor er die
+Programme ersetzt; starte ihn danach mit Start-OpenClawNode wieder. Ein
+Update ersetzt nie Geräteidentität, Zugangsdaten, Tokens oder
 OpenClawNode.prefs; ein gewählter Vertrauensmodus und deine
 Einstellungen bleiben erhalten. Lösche sie nicht vorsorglich. Der
 Installer ändert nie deine Locale-Einstellungen oder etwas in LOCALE:.
+Kommst du von 0.9.25, lies zuerst
+@{"Manuelles Update von 0.9.25" LINK Upgrade0925}.
+
+@{b}Deinstallation@{ub}
+
+AmiCrab beenden, dann in einer Shell:
+
+    Execute "SYS:Tools/AmiCrab/Uninstall-AmiCrab"
+
+(mit deiner Schublade). Es stoppt den Node und entfernt nur, was AmiCrab
+dort installiert oder angelegt hat, auch Identität und Zugangsdaten und
+die Reste eines unterbrochenen Schreibens oder Updates (.bak-Dateien,
+die Terminal-Markierung, AmiCrabUpdate.pending und .result), danach die
+Schublade, wenn sie leer ist. Fremde Dateien bleiben.
+ENVARC:OpenClaw/Companion.prefs und eigene Zeilen in S:User-Startup
+bleiben; entferne sie bei Bedarf selbst.
 
 @{b}Programm AmiCrab (0.9.22)@{ub}
 
@@ -115,6 +154,129 @@ Zugangsdaten behalten ihre Namen, und eine Autostart-Zeile Execute
 "<Schublade>/Start-OpenClawNode" funktioniert weiter. Bis 0.9.22 hieß
 diese Anleitung OpenClaw.guide; ein Update ersetzt sie durch
 AmiCrab.guide.
+
+@{"Inhalt" LINK MAIN}    @{"Weiter" LINK Upgrade0925}
+@endnode
+
+@node Upgrade0925 "Manuelles Update von 0.9.25"
+@{b}Manuelles Update von 0.9.25@{ub}
+
+0.9.25 ist die letzte öffentliche 0.9-Version. Sie hat kein Online-
+Update; der Schritt in den 1.0-Zyklus geschieht daher einmal von Hand.
+Danach kann sich AmiCrab selbst aktualisieren
+(@{"Online-Update" LINK OnlineUpdate}).
+
+@{b}Schritte@{ub}
+
+1. Sende oder kopiere vorher, was du noch brauchst: Bilder und Dateien
+   eines Entwurfs liegen nur im Speicher und gehen beim Beenden
+   verloren.
+2. AmiCrab beenden (Projekt > Beenden).
+3. Das neue Workbench-Archiv vollständig entpacken und in seiner
+   Schublade Install doppelklicken (ohne Commodore Installer: in einer
+   Shell in dieser Schublade Execute Install-AmiCrab "<deine Schublade>").
+4. Die Schublade deiner Installation selbst wählen (etwa
+   SYS:Tools/AmiCrab). Der Installer muss melden, dass die
+   Schublade aktualisiert, nicht neu angelegt wird; sonst abbrechen und
+   die richtige wählen.
+5. Er stoppt den laufenden Node dieser Schublade, kopiert die Programme
+   und behält den Vertrauensmodus. Den Node wieder starten:
+     Execute "SYS:Tools/AmiCrab/Start-OpenClawNode"
+6. AmiCrab starten und zur Probe eine kurze Nachricht senden.
+
+@{b}Was bleibt@{ub}
+
+Geräteidentität, Kopplungsdateien, Tokens, OpenClawNode.prefs (Gateway,
+Vertrauensmodus, Gerätename) und ENVARC:OpenClaw/Companion.prefs. Die
+Autostart-Zeile in S:User-Startup funktioniert weiter. Einstellungen,
+die seit 0.9.25 neu sind, beginnen mit ihren Vorgaben.
+
+@{b}Kopplung der früheren Version@{ub}
+
+AmiCrab bindet eine Kopplung an ihr Gateway und ihren Transport (ws://
+oder wss:// mit seinem Zertifikat). Die Kopplung einer früheren Version
+wird einmal an die Verbindung gebunden, die ihre gespeicherten
+Einstellungen nennen. Nennen sie mehrere Verbindungen dafür, fragt
+AmiCrab: "AmiCrab hat die Kopplung einer früheren Version ... gefunden".
+Kopplung behalten bindet sie an die jetzt eingestellte Verbindung;
+Jetzt nicht lässt sie ungenutzt, damit wird nichts gesendet. Speichern
+in den Einstellungen meldet dann "Nicht gespeichert: eine Kopplung einer
+früheren Version konnte noch nicht übernommen werden ...", bis das
+entschieden ist. Lässt sich die Kopplung nicht behalten, neu koppeln:
+zweimal Neu koppeln ..., frischer Gateway-Token, Benutzen, dann Senden.
+
+@{b}Was für dich neu ist@{ub}
+
+  Senden      Senden geht auch, während eine Antwort läuft; Abbrechen
+              stoppt nur und holt nie eine Nachricht in die Eingabe
+              zurück. Das macht Bearbeiten > Ungesendete Nachricht in
+              die Eingabe (in 0.9.25 tat es Abbrechen). Siehe
+              @{"Senden" LINK Sending}.
+  Tasten      AmiCrab ist ein Commodity: Ctrl Alt S, F und W nehmen aus
+              jedem Programm Screenshots auf. Ändern oder abschalten
+              unter Projekt > Einstellungen ... > Chat.
+  Updates     Beim Start sucht AmiCrab einmal täglich auf den GitHub-
+              Releases nach Updates. Ändern unter Projekt > Update-
+              Optionen ... (etwa Nur über das Menü).
+  Terminal    Das Gateway-Terminal braucht einmalig eine Freigabe von
+              Administratorrechten am Gateway (Kapitel 4f).
+  Aufteilung  Die Balken zwischen den Fensterbereichen lassen sich
+              ziehen; ihre Lage steht in
+              ENVARC:OpenClaw/AmiCrabLayout.prefs.
+
+@{"Inhalt" LINK MAIN}    @{"Weiter" LINK OnlineUpdate}
+@endnode
+
+@node OnlineUpdate "Online-Update"
+@{b}Online-Update@{ub}
+
+AmiCrab kann sich selbst aktualisieren, ohne Gateway und ohne Node.
+
+Wann: Projekt > Update-Optionen ... > Suchen: bei jedem Start, täglich
+(Vorgabe) oder wöchentlich beim Start, oder nur über das Menü. Projekt >
+Nach Updates suchen ... (Rechts-Amiga+U) sucht sofort. Eine
+automatische Suche, die nichts findet oder ihre Quelle nicht erreicht,
+meldet das nur in der Statuszeile.
+
+Wo: GitHub-Releases (Vorgabe; braucht AmiSSL 5), ein Webserver im
+eigenen Netz (eine http://- oder https://-Schubladen-URL ohne Benutzer)
+oder eine AmigaDOS-Schublade, etwa eine eingebundene NAS-Freigabe
+(NAS:Updates). Die Quelle enthält AmiCrab-Update.txt und das darin
+genannte .lha-Archiv.
+
+Das Angebot zeigt Version, Größe, Datum, Quelle und Neuerungen. Update
+lädt und installiert es, mit Fortschrittsanzeige und Abbrechen
+(Abbrechen ändert nichts). Später: nichts; die nächste Suche zeigt es
+wieder. Ignorieren: die automatische Suche übergeht es; Ignoriertes
+zurücksetzen in den Update-Optionen hebt das auf.
+
+Alles ist signiert: AmiCrab prüft die Signatur von AmiCrab-Update.txt,
+Größe und SHA-256 des Archivs, seine Namen und jede entpackte Datei,
+bevor etwas ersetzt wird. Eine ältere Version wird nie angeboten. LhA
+wird benötigt (C:LhA oder LHA= in ENVARC:OpenClaw/AmiCrabUpdate.prefs).
+
+Ersetzt werden die drei Programme, README.txt, die Anleitungen, der
+deutsche Katalog und die Lizenztexte. Nie: das eigene Piktogramm
+AmiCrab.info, Einstellungen, OpenClawNode.prefs, Identität, Kopplung,
+Token. Alte Dateien bleiben als *.bak. Bilder und Dateien eines Entwurfs
+liegen nur im Speicher: Update wartet, bis sie gesendet oder entfernt
+sind. Der Text des Entwurfs und ungesendete Nachrichten bleiben wie bei
+jedem Beenden erhalten.
+
+AmiCrab startet neu. Fehlt nach 90 Sekunden die Bestätigung, sendet
+OpenClawStart nur an das von ihm gestartete und eindeutig erkannte
+AmiCrab CTRL-C und wartet bis zu 30 Sekunden auf das Ende. Ein von Hand
+gestartetes AmiCrab erhält bis zu 150 Sekunden Zeit und kein CTRL-C.
+Läuft AmiCrab noch, bleiben die Dateien unverändert (NOT UNDONE).
+Beim nächsten Start prüft AmiCrab das Update erneut. Starte AmiCrab
+nicht selbst, während ein Update läuft.
+
+In einer Shell nimmt OpenClawStart UPDATEROLLBACK
+UPDATEDIR=<Schublade> ein aufgezeichnetes Update zurück.
+
+Bis 0.9.38 hat AmiCrab keinen Release-Schlüssel; es meldet das und
+fragt keine Quelle. Eine neuere Version einmal von Hand installieren;
+ab dann aktualisiert sie sich selbst.
 
 @{"Inhalt" LINK MAIN}    @{"Weiter" LINK Connection}
 @endnode
@@ -137,9 +299,10 @@ Seite Gateways):
   Neu koppeln ...       vergisst die Kopplung dieses Profils
 
 Bestätige mit den Knöpfen unten: Benutzen (gilt bis zum Neustart),
-Speichern (dauerhaft) oder Abbrechen.
+Speichern (dauerhaft) oder Abbrechen. Siehe
+@{"Das Einstellungsfenster" LINK Settings}.
 
-@{b}Kopplung@{ub}
+@{b}Kopplung, Schritt für Schritt@{ub}
 
 1. Trage den Gateway-Token bei Gateway-Token ein. Keinen Setup-Code und
    keinen Geräte-Token eines anderen Amiga.
@@ -147,26 +310,39 @@ Speichern (dauerhaft) oder Abbrechen.
    Hintergrund-Node; ein noch nicht gekoppelter Node wird gleich
    gestartet.
 3. Sende die erste Nachricht. Das Fenster zeigt "Warte auf
-   Pairing-Freigabe ...", bis du diesen Amiga am Gateway freigibst. Der
-   Node kann eine eigene Freigabe anfragen. Erlaube nur, was du auf
+   Pairing-Freigabe ...", bis du diesen Amiga am Gateway freigibst,
+   etwa mit openclaw devices list und
+   openclaw devices approve <request-id> auf dem Gateway-Rechner.
+4. Der Node kann eine eigene Freigabe anfragen. Erlaube nur, was du auf
    diesem Rechner wirklich nutzen willst.
 
 Die Statuszeile der Seite zeigt z. B. "Kopplung: gekoppelt
 (Geräte-Token)" oder "Kopplung: ausstehend (Start-Token gespeichert)".
+Eine Kopplung gehört zu genau einem Gateway, Port und Transport; ein
+ausstehender Token geht nur an sein eigenes Gateway.
 
 @{b}Verbindung testen@{ub} endet immer mit einer Meldung. Erfolg lautet
 "Gateway erreichbar (Challenge empfangen)"; nach 150 Sekunden ohne
 Antwort erscheint "Test: keine Antwort (Zeitlimit 150 s)".
 
-@{b}Neu koppeln ...@{ub} braucht einen zweiten Klick ("Neu koppeln löscht
-die Kopplung; nochmal klicken"). Danach Token eintragen, Benutzen
-wählen und eine Nachricht senden.
+@{b}Neu koppeln ...@{ub} braucht binnen 10 Sekunden einen zweiten Klick
+("Neu koppeln löscht die Kopplung; binnen 10 s nochmal klicken"). Es
+gilt für das angezeigte Profil, sobald Adresse, Port, TLS und
+Fingerabdruck so angewendet sind (sonst: "Neu koppeln: erst
+Benutzen"). Danach Token eintragen, Benutzen wählen und eine Nachricht
+senden. Das Token-Feld zeigt nur "*" (weder Feld noch Rückgängig-Puffer
+halten den Token): in das leere Feld oder über das ganze Feld einfügen
+(Rechts-Amiga+X leert es); ein Einfügen in einen Teil wird mit einem
+Bildschirmblitz abgelehnt.
 
 @{b}wss://@{ub} Aktiviere das AmiSSL-Kästchen und trage den
 Zertifikatsfingerabdruck ein, den du über einen vertrauenswürdigen Weg
-vom Gateway-Rechner erhalten hast. Ein falscher Fingerabdruck oder
-fehlendes AmiSSL bricht sicher ab: Es gibt nie einen Rückfall auf eine
-unverschlüsselte Verbindung.
+vom Gateway-Rechner erhalten hast, etwa mit
+  openssl x509 -in cert.pem -noout -fingerprint -sha256
+Ein falscher Fingerabdruck oder fehlendes AmiSSL bricht sicher ab: Es
+gibt nie einen Rückfall auf eine unverschlüsselte Verbindung. Benutzen
+oder Speichern schreibt Adresse, TLS und Fingerabdruck auch in
+OpenClawNode.prefs; der Node nutzt sie nach seinem nächsten Start.
 
 Beim ersten Start ohne Identität bittet das Fenster, zu tippen und die
 Maus zu bewegen, bis 256 Bit gesammelt sind ("Neue Identität: bitte
@@ -177,47 +353,636 @@ von einem anderen Amiga.
 @endnode
 
 @node Chat "Das Chatfenster"
-@{b}Seitenleiste@{ub} (links)
+@{b}Das Chatfenster@{ub}
 
-Die Hauptsitzung steht immer in der ersten Zeile. Darunter folgen
-angeheftete Chats, Kategorien, andere Chats, Gruppen und Unterchats,
-eingeklappt unter ihren übergeordneten Chats.
+Das Fenster hat drei Bereiche, getrennt durch zwei verschiebbare Balken
+(@{"Fensterbereiche anpassen" LINK Panes}):
 
-  Suchen     Feld über dem Baum; filtert die Liste
-  Archiv     zeigt archivierte Chats (nur lesen); der Knopf heißt dann
-             Aktiv und schaltet zurück
-  +          legt einen neuen, unabhängigen Chat an
-  -          archiviert den gewählten Chat nach einer Rückfrage; nichts
-             wird gelöscht
-  Rechtsklick  Neuer Unterchat (normale Liste) oder Wiederherstellen
-             (Archiv)
+  links         die Chatliste mit Suchen, Archiv, + und -
+                (@{"Die Chatliste" LINK Sidebar})
+  rechts oben   das Titelfeld mit Umbenennen, darunter der Verlauf
+  rechts unten  Eingabefeld, Anhangzeile und Statuszeile
 
-Fette Namen markieren Chats mit ungesehener Antwort; eine kleine
-Sanduhr markiert einen Chat, der gerade arbeitet. "Weitere laden ..."
-am Ende lädt die nächsten 64 Sitzungen.
-
-Zum Umbenennen das Titelfeld über dem Verlauf bearbeiten und
-Umbenennen drücken.
-
-@{b}Verlauf@{ub} (rechts oben)
+@{b}Verlauf@{ub}
 
 "Du:" kennzeichnet deine Nachrichten, "Assistent:" die Antworten.
 Während eine Antwort läuft, erscheint der Live-Kommentar als
 "Assistent (laufend):" und die Statuszeile zeigt "Antwort wird
-übertragen ...". Ganz nach oben scrollen lädt ältere Nachrichten. Text
-mit der Maus markieren, dann Bearbeiten > Kopieren.
+übertragen ...". Nach der Antwort wird das Gespräch neu geladen, so
+bleiben Zwischenmeldungen neben der endgültigen Antwort sichtbar. Ganz
+nach oben scrollen lädt ältere Nachrichten. Codeblöcke haben links
+einen Balken und eine Schrift mit fester Breite.
 
-@{b}Eingabe@{ub} (rechts unten)
+Lange Antworten lesen: Am Ende des Chats folgt AmiCrab einer neuen
+Antwort, bis ihre Überschrift oben ankommt; der Rest kommt darunter an,
+ohne die ersten Zeilen aus dem Blick zu schieben. Der kleine Pfeil nach
+unten rechts unten zeigt, dass mehr Text da ist: anklicken oder ans
+Ende scrollen, um wieder zu folgen.
+
+Text markieren: mit der linken Maustaste ziehen (Doppelklick markiert
+ein Wort), dann Bearbeiten > Kopieren (Rechts-Amiga+C). Kopiert wird nur
+der Text.
+
+@{b}Eingabe@{ub}
 
 Return fügt eine neue Zeile ein; nur Senden schickt ab.
 
   Node-LED   links vor Senden; siehe @{"Der Hintergrund-Node" LINK Node}
-  Senden     sendet die Nachricht (höchstens 32 KiB)
-  Abbrechen  bricht die laufende Antwort ab
+  Senden     sendet die Nachricht (höchstens 32 KiB), auch während
+             die vorige Antwort noch läuft
+  Abbrechen  stoppt, was im Chat läuft (Antwort, Versand); holt nie
+             eine Nachricht in die Eingabe zurück
   Leeren     leert das Eingabefeld
 
-Die Statuszeile unten meldet, was gerade geschieht, z. B. "Bereit",
-"Sende Nachricht ..." oder "Bitte warten: ein Auftrag läuft noch".
+Bearbeiten > Einfügen (Rechts-Amiga+V) fügt Text aus der Ablage ein
+(nach der Anmeldung). Beim Beenden bleibt der Text der Eingabe in
+T:OpenClawComposer.draft für den nächsten Start erhalten (nicht über
+einen Neustart des Amiga). Einzelheiten zum Senden:
+@{"Senden und ungesendete Nachrichten" LINK Sending}.
+
+@{b}Anhangzeile@{ub} (unter dem Eingabefeld)
+
+Von links: die Kamera (Screenshot), zwei Blätter (Datei...), die Leiste
+mit den Anhängen der noch nicht gesendeten Nachricht, der Papierkorb
+(Entfernen) und ganz rechts der Monitor (Terminal). Ruht der Mauszeiger
+auf einem Icon, erklärt es die Statuszeile. Siehe
+@{"Anhänge" LINK Attachments}, @{"Screenshots" LINK Screenshots}
+und @{"Das Gateway-Terminal" LINK Terminal}.
+
+@{b}Statuszeile@{ub}
+
+Die Zeile unten meldet, was gerade geschieht, z. B. "Bereit", "Sende
+Nachricht ..." oder "Antwort wird übertragen ...". "Bitte warten: ein
+Auftrag läuft noch" heißt, ein Auftrag im Hintergrund (eine Antwort,
+der Verlauf, ein Test) läuft noch oder endet gerade; Verbindung testen,
+Neu koppeln und ein Gateway-Wechsel in den Einstellungen antworten so,
+bis er fertig ist. Ein Chat, den du währenddessen anklickst, öffnet
+sich, sobald die laufende Anfrage fertig ist.
+
+@{b}Eigener Bildschirm@{ub}
+
+Projekt > Einstellungen ... > Chat > Eigener Bildschirm statt Workbench
+öffnet den Chat beim nächsten Start auf einem eigenen Bildschirm
+(Modus ... wählt den Bildschirmmodus). Lässt er sich nicht öffnen,
+öffnet sich der Chat auf der Workbench und sagt warum. Auf dem eigenen
+Bildschirm gibt es keine Workbench-Icons, also auch kein Drag & Drop von
+Dateien.
+
+@{"Inhalt" LINK MAIN}    @{"Weiter" LINK Sending}
+@endnode
+
+@node Sending "Senden und ungesendete Nachrichten"
+@{b}Senden@{ub}
+
+1. Nachricht tippen; Return beginnt eine neue Zeile.
+2. Nach Wunsch Bilder oder Dateien anhängen (bis zu vier).
+3. Senden drücken. Text und Anhänge gehen zusammen als eine Nachricht;
+   mit Anhang darf der Text leer sein.
+
+Eine weitere Nachricht im selben Chat geht sofort hinaus, auch während
+die vorige Antwort noch läuft; wann das Gateway sie bearbeitet,
+entscheidet das Gateway. Nachrichten werden einzeln und der Reihe nach
+geschrieben. Nur solange eine andere Nachricht dieses Chats geschrieben
+wird oder eine ältere noch ungeschrieben ist, wartet sie kurz als
+"Du (wartet)".
+
+@{b}Abbrechen@{ub}
+
+Abbrechen stoppt in dieser Reihenfolge die laufende Antwort, sonst die
+Nachricht im Versand, sonst gibt es eine Nachricht mit unklarer
+Zustellung frei. Es holt nie eine Nachricht in die Eingabe zurück und
+ändert nie, was du gerade tippst.
+
+@{b}Zustellung unklar@{ub}
+
+Bricht die Verbindung ab, bevor das Gateway eine Nachricht bestätigt
+hat, weiß AmiCrab nicht, ob sie ankam. Eine solche Nachricht wird nie
+erneut gesendet; die Statuszeile meldet das (etwa "Verbindung
+unterbrochen - Antwort unklar, nicht erneut gesendet (Abbrechen gibt
+frei)"). Sieh im Gespräch nach und sende sie nur
+selbst noch einmal, wenn sie fehlt.
+
+@{b}Ungesendete Nachrichten@{ub}
+
+  Du (nicht gesendet, angehalten)
+            das Gateway konnte sie nicht annehmen (nicht erreichbar).
+            Senden in diesem Chat versucht es erneut.
+  Du (nicht bestätigt)
+            sie wurde geschrieben, aber die Bestätigung kam nie. Sie
+            ist evtl. angekommen; AmiCrab sendet sie nie erneut.
+
+Bearbeiten > Ungesendete Nachricht in die Eingabe holt die älteste
+ungesendete Nachricht des offenen Chats in die Eingabe zurück, um sie zu
+ändern, zu kopieren oder neu zu senden. Die Eingabe muss leer sein, und
+ihre Anhänge kommen nur zurück, wenn der Entwurf alle aufnehmen kann
+(höchstens vier); sonst ändert sich nichts und die Statuszeile sagt
+warum ("Eingabe nicht leer; die nicht gesendete Nachricht bleibt
+angehalten ...", "Dieser Chat hat keine ungesendete Nachricht").
+
+@{b}AmiCrab beenden@{ub}
+
+Jede Nachricht, die das Gateway nicht bestätigt hat, bleibt samt
+Anhängen in T: (T:AmiCrabUnsent.*) erhalten und erscheint beim nächsten
+Start im selben Profil und Chat wieder. T: liegt im RAM: Das überbrückt
+einen Neustart von AmiCrab und das Online-Update, keinen Neustart des
+Amiga. Eine wiederhergestellte Nachricht geht erst mit Senden in ihrem
+Chat hinaus, nie von selbst. Lassen sich die Nachrichten nicht sichern
+(kein Speicher, T: voll oder schreibgeschützt), bleibt AmiCrab offen und
+sagt es; erneut Beenden versucht es nochmals, oder die Nachrichten
+vorher senden oder herausnehmen. Ein anderes Profil sieht sie nie; ein
+zweites AmiCrab lässt die Nachrichten des ersten in Ruhe.
+
+Ein nicht gesendeter Entwurf ist etwas anderes: Sein Text bleibt in T:
+ebenfalls erhalten, seine Bilder und Dateien liegen aber nur im
+Speicher und gehen beim Beenden verloren.
+
+@{"Inhalt" LINK MAIN}    @{"Weiter" LINK Sidebar}
+@endnode
+
+@node Sidebar "Die Chatliste (Seitenleiste)"
+@{b}Die Chatliste@{ub}
+
+Die Hauptsitzung steht immer in der ersten Zeile. Darunter folgen
+angeheftete Chats, Kategorien, andere Chats, Gruppen und Unterchats,
+eingeklappt unter ihren übergeordneten Chats. Ein Klick öffnet einen
+Chat; sein Verlauf wird sofort geladen, und im Leerlauf erscheinen
+Nachrichten anderer Clients live.
+
+  Suchen     Feld über dem Baum; filtert die Liste
+  Archiv     zeigt archivierte Chats (nur lesen); der Knopf heißt dann
+             Aktiv und schaltet zurück
+  +          legt einen neuen, unabhängigen Chat an und öffnet ihn
+  -          archiviert den gewählten Chat nach einer Rückfrage
+             (Archivieren|Abbrechen); nichts wird gelöscht
+  Rechtsklick  Neuer Unterchat (normale Liste) oder Wiederherstellen
+             (Archiv)
+
+Das Kontextmenü eines Rechtsklicks nennt den Chat, für den es gilt.
+Die Taste über einem Eintrag loslassen, oder loslassen und einen
+Eintrag anklicken; Esc oder ein Klick daneben schließt es, ebenso
+Neuigkeiten für AmiCrab. Ohne Wahl schließt es nach 30 Sekunden.
+
+@{b}Markierungen@{ub}
+
+Fette Namen markieren Chats mit ungesehener Antwort (auch einer, die ein
+anderer Client ausgelöst hat); die Markierung geht, wenn die neuesten
+Nachrichten dieses Chats gezeigt wurden. Eine kleine Sanduhr markiert
+einen Chat, dessen Lauf gerade arbeitet, auch solange seine Helfer
+(Subagenten) noch arbeiten; eine umrandete Sanduhr markiert Aktivität,
+deren Lauf nicht bekannt ist. Solange der Amiga getrennt ist, werden
+Läufe anderer Clients nicht gezeigt.
+
+@{b}Umbenennen@{ub}
+
+Chat wählen, das Titelfeld über dem Verlauf bearbeiten und Umbenennen
+drücken. Leere oder zu lange Namen werden abgelehnt.
+
+@{b}Archivieren und wiederherstellen@{ub}
+
+Die Hauptsitzung lässt sich nicht archivieren. Ein Chat, der noch
+arbeitet oder noch aktive Unterchats hat, wird mit Begründung
+abgelehnt; erst die Unterchats archivieren. Ändert sich der Chat,
+während die Rückfrage offen ist, archiviert ein Ja nichts: "Nicht
+archiviert: die Chatliste hat sich inzwischen geändert; bitte erneut
+versuchen". Im Archiv bietet der Rechtsklick Wiederherstellen; ist auch
+der übergeordnete Chat archiviert, muss er zuerst zurück. Archivieren
+braucht ein aktuelles Gateway (2026.12.14 wurde geprüft).
+
+@{b}Viele Chats@{ub}
+
+Chats werden zu je 64 geladen. "Weitere laden ... (64 von 150)" am Ende
+lädt die nächsten 64. Nach einem Start oder Gateway-Wechsel lädt die
+Liste im Leerlauf selbst weitere Seiten: eine, solange die erste
+weniger als 16 Hauptchats enthält, und so viele, wie du an diesem
+Gateway zuletzt genutzt hast (gemerkt in
+ENVARC:OpenClaw/AmiCrabRoster.prefs; löschen, um mit einer Seite neu
+zu beginnen). Höchstens vier Seiten, 256 Zeilen, passen; eine volle
+Liste sagt es ("Liste voll: 256 von 400 Chats"), ältere Chats fehlen
+dann. Archivieren schafft wieder Platz.
+
+Solange eine Anfrage der Liste noch läuft, antworten +, -,
+Wiederherstellen und Neuer Unterchat mit "Bitte warten, bis die
+laufende Anfrage fertig ist".
+
+@{"Inhalt" LINK MAIN}    @{"Weiter" LINK Panes}
+@endnode
+
+@node Panes "Fensterbereiche anpassen"
+@{b}Fensterbereiche vergrößern und verkleinern@{ub}
+
+Zwei schmale Balken mit kleinem Griff teilen das Chatfenster:
+
+  Baumbalken     zwischen Chatliste und Gespräch: nach links oder
+                 rechts ziehen für eine breitere Liste oder mehr Verlauf
+  Eingabebalken  zwischen Verlauf und Eingabe: nach oben ziehen für
+                 eine höhere Eingabe, nach unten für mehr Verlauf
+
+@{b}Schritt für Schritt@{ub}
+
+1. Den Mauszeiger auf einen Balken setzen; er wird zum Größenzeiger
+   (vor AmigaOS 3.2 ein kleiner Doppelpfeil).
+2. Linke Maustaste drücken und bewegen: eine dünne Linie zeigt, wohin
+   der Balken kommt. Sonst ändert sich noch nichts.
+3. Loslassen: das Fenster wird einmal mit den neuen Größen angeordnet.
+
+Die rechte Maustaste oder Esc bei noch gedrückter linker Taste bricht
+das Ziehen ab. Ein Doppelklick auf einen Balken stellt seine Vorgabe
+wieder her (die Liste ein Drittel der Breite, die Eingabe in normaler
+Höhe).
+
+Text der Eingabe, Cursor und Markierung, markierter Verlaufstext, die
+Leseposition, der Entwurf und seine Anhänge bleiben, wie sie waren;
+lange Zeilen werden neu umbrochen.
+
+@{b}Grenzen@{ub}
+
+Jeder Bereich behält eine Mindestgröße: die Liste zeigt ihre Knöpfe,
+das Gespräch seine Knöpfe und mindestens ein Drittel des Fensters, der
+Verlauf vier Zeilen, die Eingabe zwei. Auf kleinen Bildschirmen
+(640x256, Lores-AGA) sind die Balken schmaler und die Mindestgrößen
+kleiner.
+
+@{b}Wo es gespeichert wird@{ub}
+
+Die Lage wird von selbst gespeichert, getrennt für jede
+Bildschirmauflösung (auch für AmiCrabs eigenen Bildschirm), in
+ENV:OpenClaw/AmiCrabLayout.prefs und ENVARC:OpenClaw/AmiCrabLayout.prefs.
+Companion.prefs ändert sich nicht. Wird das Fenster größer oder kleiner,
+behalten die Bereiche ihre Anteile. Zurück zur Vorgabe: beide Balken
+doppelklicken oder diese Datei löschen.
+
+Größe und Lage des Fensters auf der Workbench bleiben erhalten, wenn
+unter Projekt > Einstellungen ... > Chat "Fensterposition merken
+(Workbench)" gewählt ist; Beenden schreibt nur die Fensterposition in
+die vorhandenen Einstellungsdateien.
+
+@{"Inhalt" LINK MAIN}    @{"Weiter" LINK Attachments}
+@endnode
+
+@node Attachments "Anhänge und Drag & Drop"
+@{b}Anhänge@{ub}
+
+Eine Nachricht nimmt bis zu vier Anhänge auf, Screenshots und Dateien
+gemischt. Gesendet wird erst mit Senden.
+
+@{b}Die Anhangzeile@{ub}
+
+Sie beginnt mit zwei breiten Icon-Knöpfen in den Workbench-Farben, einer
+Kamera (Screenshot) und zwei überlappenden Blättern (Datei...). Dann
+folgt die Leiste mit den Anhängen der noch nicht gesendeten Nachricht,
+nebeneinander in der Reihenfolge, in der sie gesendet werden (eine
+kleine Vorschau für ein Bild, ein Blatt für eine Datei), und ihre Zahl,
+etwa "2 von 4 Screenshots". Daneben steht ein Papierkorb (Entfernen),
+der grau ist, solange es nichts zu entfernen gibt. Auf einem Bildschirm
+mit quadratischen Pixeln (RTG, Interlace) werden die Icons höher
+gezeichnet und behalten so ihre Form.
+
+  Gedrückt    zeigt ein Icon sein Komplement, wie die Workbench ein
+              gewähltes Icon hervorhebt
+  Mauszeiger  ruht er auf einem Icon, erklärt die Statuszeile es, etwa
+              "Datei: anhängen (oder Icons hierher ziehen)"; verlässt er
+              es, zeigt sie wieder ihren Status
+
+@{b}Dateien per Drag & Drop@{ub}
+
+1. Eine Workbench-Schublade neben dem Chatfenster öffnen.
+2. Ein oder mehrere Datei-Icons auf das Chatfenster ziehen und
+   loslassen.
+3. Die Dateien erscheinen in der Leiste; Senden drücken.
+
+Drag & Drop geht, wenn AmiCrab auf dem Workbench-Bildschirm läuft (sein
+eigener Bildschirm hat keine Workbench-Icons).
+
+@{b}Dateien mit der Dateiauswahl@{ub}
+
+1. Das Blätter-Icon (Datei...) drücken.
+2. Eine Datei wählen oder mehrere mit Umschalt-Klick, dann Anhängen.
+
+Die Auswahl öffnet in der zuletzt benutzten Schublade, passend zum
+Bildschirm und ganz darauf; eine Größe, die du ihr gibst, gilt für die
+nächste, bis AmiCrab endet. Bei vier Anhängen öffnet sie nicht.
+Verschwindet sie hinter dem Chatfenster, Datei... erneut drücken:
+AmiCrab legt sein Fenster nach hinten, die Auswahl wird sichtbar (nie
+eine zweite). Beenden, während sie offen ist, zeigt sie ebenso; AmiCrab
+endet, sobald du die Auswahl schließt.
+
+@{b}Grenzen@{ub}
+
+  Anzahl      vier Anhänge pro Nachricht
+  Dateigröße  4 MiB je Datei, 8 MiB für alle wartenden Anhänge
+  Bild        2 MiB je Screenshot im Speicher
+  Abgelehnt   Schubladen, Datenträger, Links, leere und größere Dateien
+              sowie eine Datei, die sich beim Lesen ändert; jeweils mit
+              eigener Meldung, die nur den Dateinamen nennt (nie die
+              Schublade)
+
+Bei einer Ablehnung bleibt der Entwurf, wie er war. Eine Datei wird beim
+Anhängen gelesen, liegt nur im Speicher und geht unverändert hinaus, mit
+ihrem Namen und einem Typ nach ihrer Endung; der Chat zeigt
+[Datei: Name].
+
+@{b}Wählen und entfernen@{ub}
+
+Einen Anhang in der Leiste anklicken wählt ihn (doppelter Rahmen). Der
+Papierkorb nimmt den gewählten heraus, sonst den neuesten; die anderen
+behalten ihre Reihenfolge.
+
+Anhänge gehören zu dem Chat, der beim Hinzufügen offen war. Eine
+Nachricht, die nicht gesendet werden konnte, behält sie für den neuen
+Versuch; die Anhänge eines Entwurfs gehen beim Beenden verloren.
+
+@{"Inhalt" LINK MAIN}    @{"Weiter" LINK Screenshots}
+@endnode
+
+@node Screenshots "Screenshots"
+@{b}Screenshots@{ub}
+
+Ein Screenshot wird mit der Kamera oder einem Tastenkürzel aufgenommen,
+zur Vorschau gezeigt und dann an die Nachricht gehängt, die du gerade
+schreibst. Gesendet wird erst mit Senden.
+
+@{b}Mit der Kamera, Schritt für Schritt@{ub}
+
+1. Die Kamera (Screenshot) oder Projekt > Screenshot-Optionen ...
+   (Rechts-Amiga+O) wählen. Die Abfrage beginnt mit den gespeicherten
+   Vorgaben.
+2. Wählen, was aufgenommen wird: ganzer Bildschirm, ein Fenster
+   (danach anklicken) oder ein Rechteck (danach aufziehen).
+3. Nach Wunsch eine Verzögerung von 0 bis 30 Sekunden (die Statuszeile
+   zählt herunter; Abbrechen stoppt sie) und ob AmiCrab solange
+   ausgeblendet wird.
+4. Aufnehmen drücken. Für Fenster oder Rechteck erscheinen ein Hinweis
+   und ein Fadenkreuz; Esc oder die rechte Maustaste bricht ab.
+5. Die Vorschau zeigt das Bild mit seiner Größe: Anhängen fügt es der
+   Nachricht des Chats hinzu, der bei der Aufnahme offen war,
+   Verwerfen löscht es.
+
+Die Knöpfe der Abfrage:
+
+  Tastenkürzel zeigen ...  die drei Screenshot-Tasten, wie sie
+              eingestellt sind, und ob jede funktioniert (siehe unten)
+  Aufnehmen   nimmt einmal mit diesen Optionen auf und speichert
+              nichts; die nächste Abfrage beginnt wieder mit den
+              Vorgaben
+  Speichern   speichert sie als Vorgabe; keine Aufnahme (bis 0.9.39
+              hieß das Übernehmen). Nur die drei Screenshot-Zeilen der
+              Einstellungen ändern sich
+  Abbrechen   ändert nichts (auch das Schließsymbol)
+
+Bei vier Anhängen oder ohne Chat ist Aufnehmen grau, die Statuszeile
+sagt warum, und Speichern geht trotzdem. Ohne Geräteidentität melden
+Kamera und Tastenkürzel, dass noch keine Identität existiert.
+
+@{b}Tastenkürzel@{ub}
+
+Drei Tasten nehmen aus jedem Programm einen Screenshot auf, auch wenn
+AmiCrab ikonifiziert ist, immer sofort (keine Abfrage, keine
+Verzögerung, AmiCrab bleibt sichtbar) und gleich, was die
+gespeicherten Vorgaben sagen:
+
+  Ctrl Alt S  ein Rechteck: aufziehen (Esc bricht ab)
+  Ctrl Alt F  der ganze vordere Bildschirm
+  Ctrl Alt W  das aktive Fenster
+
+Erst wird das Bild aufgenommen, dann kommt AmiCrab mit der Vorschau
+nach vorn. Unter Projekt > Einstellungen ... > Chat lässt sich jede
+Taste ändern, einzeln (leeres Feld) oder alle abschalten (auf einem
+Bildschirm, der für das ganze Fenster zu niedrig ist, etwa NTSC
+640x200, stehen diese Felder auf der Seite Anzeige). Jedes Feld nimmt
+eine Commodities-Beschreibung wie ctrl alt s, lcommand f10 oder shift
+help. Eine bis 0.9.36 eingestellte Taste bleibt die des Rechtecks.
+AmiCrab steht in der Commodities Exchange; Abschalten oder Entfernen
+dort betrifft nur diese Tasten und beendet AmiCrab nie.
+
+Das Fenster der Tastenkürzel zeigt eine Zeile je Taste (Rechteck,
+Ganzer Bildschirm, Aktives Fenster): die Taste, wie sie eingestellt
+ist, "(eigene Taste)" für eine selbst gewählte, "aus (keine Taste
+gesetzt)" für ein leeres Feld, "(aus: in den Einstellungen
+abgeschaltet)", "(aus: keine gültige Taste)", "(aus: dieselbe Taste wie
+eine andere)", "(aus in Exchange)" oder "(nicht verfügbar)", wenn sich
+keine Taste einrichten lässt (keine commodities.library, oder ein
+anderes AmiCrab hat sie). OK schließt es.
+
+@{b}Rückmeldung@{ub}
+
+Ein kleiner Hinweis erscheint auf dem vorderen Bildschirm, bis die
+Vorschau öffnet, auch wenn AmiCrab ausgeblendet oder ikonifiziert ist;
+er ist nie Teil des Bildes und nimmt nicht die Tastatur. Hat die
+Nachricht schon vier Bilder, nehmen Tastenkürzel und Kamera kein Bild
+auf: kurz erscheint auf dem vorderen Bildschirm der Hinweis "Max. 4
+Screenshots: einen entfernen oder senden"; das vordere Programm behält
+die Tastatur. Ein Bild, das nicht mehr in den Speicher passt, wird mit
+einer Meldung abgelehnt; die schon angehängten Bilder bleiben. Ein
+Screenshot, der nicht fertig wird, wird nach 45 Sekunden mit einer
+Meldung aufgegeben.
+
+@{b}Im Chat@{ub}
+
+Jedes gesendete Bild erscheint als kleine Vorschau (höchstens 160x120)
+in einer eigenen Zeile [Screenshot] im Chat, in der Reihenfolge des
+Sendens, auch nachdem der Verlauf neu geladen wurde. Vorschauen liegen
+nur im Speicher (höchstens sechzehn). Nach einem Neustart von AmiCrab
+und für Bilder von einem anderen Amiga oder einem PC wird ein PNG- oder
+JPEG-Bild bis 1 MiB vom Gateway geladen, sobald es sichtbar wird;
+andere Bilder zeigen [Bild].
+
+@{b}Grenzen@{ub}
+
+Nur öffentliche Bildschirme und AmiCrabs eigener Bildschirm lassen sich
+lesen; liegt der private Bildschirm eines anderen Programms vorn, wird
+der öffentliche Standardbildschirm aufgenommen und die Statuszeile sagt
+es. Bildschirme größer als 1280x1024 werden verkleinert. HAM6, HAM8 und
+Extra Half-Brite werden in ihren echten Farben aufgenommen. Bilder
+liegen nur im Speicher und gehören zu genau einem Chat.
+
+Für einen Fehlerbericht: AmiCrab aus einer Shell als
+AmiCrab SHOTLOG=RAM:AmiCrab-shot.log starten, den Vorgang wiederholen
+und die Datei senden (sie enthält Schritte und Größen, keine
+Bildschirminhalte, Texte, Namen oder Adressen).
+
+@{"Inhalt" LINK MAIN}    @{"Weiter" LINK Terminal}
+@endnode
+
+@node Terminal "Das Gateway-Terminal"
+@{b}Das Gateway-Terminal@{ub}
+
+Das Monitor-Symbol rechts in der Anhangzeile oder Projekt > Gateway-
+Terminal ... (Rechts-Amiga+T) öffnet ein eigenes, in der Größe
+veränderbares Fenster mit einer Shell auf dem @{b}Gateway-Rechner@{ub}:
+das eigene Operator-Terminal des Gateways, dasselbe wie in der Web-
+Oberfläche. Es ist keine Shell auf diesem Amiga und kein Befehl auf einem
+Node. Jeder Klick öffnet ein weiteres Fenster mit eigener Sitzung, bis zu
+vier ("Alle vier Terminalfenster sind schon offen.").
+
+@{b}Rechte: zuerst lesen@{ub}
+
+Das Terminal ist eine Shell mit den Rechten des Benutzers, unter dem das
+Gateway läuft. Es braucht Administratorrechte (operator.admin) für das
+Gerät dieses Amiga; der Chat fragt nie danach und behält nur Lese- und
+Schreibrechte. Nur für einen vertrauenswürdigen Amiga freigeben, die
+AmiCrab-Schublade (Identität und Zugangsdaten) privat halten und in
+einem fremden Netz eine sichere Verbindung (wss://) nutzen: Mit
+einfachem ws:// ist der Verkehr des Terminals unterwegs lesbar.
+
+Was die Shell dem Amiga nicht antun kann: die Ablage beschreiben (OSC 52
+wird ignoriert), das Fenster abfragen oder verschieben, die Maus melden
+oder hier etwas starten.
+
+@{b}Welcher Agent@{ub}
+Seit 1.0.18 gehört jedes Terminalfenster dem Agenten des Chats, aus dem
+es geöffnet wird (ein Chat des Agenten "ops" ergibt eine Shell im
+Arbeitsbereich von "ops"), auch bei einem Gateway mit mehreren Agenten.
+Fenster aus Chats verschiedener Agenten können nebeneinander offen sein;
+jedes behält seinen Agenten, bis es geschlossen wird. Ein Chat ohne
+eigenen Agenten ("main", Chats von vor 0.9.15) überlässt die Wahl dem
+Gateway: hat es mehrere Agenten und keinen Standard, sagt das Fenster es;
+dann aus einem Chat des gewünschten Agenten öffnen.
+
+@{b}Voraussetzungen@{ub}
+  - Ein Gateway mit Operator-Terminal und der Zugriffsanfrage gekoppelter
+    Geräte (geprüft mit OpenClaw 2026.12.12; Agentenwahl mit
+    2026.12.14). Fehlt dem Gateway das, sagt es das Fenster.
+  - AmiCrab ist damit gekoppelt (der Chat war einmal angemeldet).
+  - gateway.terminal.enabled ist nicht abgeschaltet, lokale Terminals
+    sind erlaubt, der Agent läuft nicht ganz in einer Sandbox. Sonst
+    zeigt das Fenster die Begründung des Gateways.
+  - Einmal je Amiga gibt der Gateway-Besitzer operator.admin frei.
+
+@{b}Beim ersten Mal, Schritt für Schritt@{ub}
+1. Ein Terminalfenster öffnen. Es fragt das Gateway nach operator.admin
+   und zeigt den Befehl für den Gateway-Rechner:
+     openclaw devices approve <requestId>
+2. Ihn auf dem Gateway-Rechner ausführen (oder die Anfrage auf der
+   Geräteseite einer Control UI freigeben). Wer freigibt, braucht
+   operator.admin.
+3. Nach der Freigabe wird der neue Geräte-Token des Gateways anstelle
+   des alten gespeichert (mit einer Markierungsdatei
+   OpenClawChat.credentials.terminal ohne Geheimnis) und die Shell
+   startet. Weitere Fenster öffnen sofort.
+
+Fenster schließen, um das Warten zu beenden; der Chat arbeitet die ganze
+Zeit weiter. Eine abgelehnte oder abgelaufene Anfrage wird angezeigt,
+es öffnet sich kein Terminal; ein neues Fenster fragt erneut. Lässt sich
+die Freigabe auf dem Amiga nicht merken, sagt das Fenster, dass das
+nächste Terminal wieder fragt.
+
+@{b}Zugriff zurücknehmen@{ub}
+Auf dem Gateway-Rechner den Operator-Token des Amiga auf Lesen und
+Schreiben zurücksetzen, etwa
+  openclaw devices rotate --device <deviceId> --role operator
+    --scope operator.read --scope operator.write
+(eine Zeile), oder das Gerät entfernen. Danach AmiCrab mit einem
+frischen Token neu koppeln (@{"Verbindung" LINK Connection}).
+
+@{b}Bedienung@{ub}
+  Text      feste Systemschrift oder topaz/8; VT100/xterm-Farben auf den
+            Stiften des Bildschirms (Palette bleibt unverändert); UTF-8
+            im Amiga-Zeichensatz, Rahmenlinien als + - |, andere als ?
+  Tasten    Strg+C, Strg+D und alle Strg-Tasten, Cursortasten, F1..F10
+            (Umschalt+F1/F2 = F11/F12), Help, Del, Tab, Umschalt+Tab,
+            Esc, dazu Pos1, Ende, Bild auf/ab, Einfg, wo vorhanden;
+            Tottasten und Alt-Zeichen tippen Umlaute (Alt ist kein Meta)
+  Rückblick Rollbalken, Mausrad, Umschalt+Hoch/Runter (eine Seite);
+            Tippen springt zur neuesten Zeile; neue Ausgabe verschiebt
+            nicht, was man liest
+  Ablage    mit der Maus markieren; Terminal > Kopieren (Rechts-Amiga+C),
+            Einfügen (Rechts-Amiga+V): Zeilenenden werden zu Return,
+            andere Steuerzeichen entfallen; höchstens 64 KiB
+  Größe     das Größenfeld ändert auch das Terminal der Shell
+  Titel     ein Programm kann ihn setzen; er beginnt immer mit
+            AmiCrab Terminal <n>
+  Leeren    Terminal > Rückblick löschen (Rechts-Amiga+K) oder clear /
+            ESC [3J aus der Shell; ESC [2J behält den Rückblick
+  Schließen Schließfeld oder Terminal > Schließen (Rechts-Amiga+W) beendet
+            die Sitzung auf dem Gateway; Beenden schließt alle
+
+@{b}Vorgaben und Fenstereinstellungen@{ub}
+  Vorgaben  Projekt > Einstellungen ... > Terminal: Rückblick 256, 1000
+            (Vorgabe), 5000 oder 10000 Zeilen; Workbench-Farben, Heller
+            oder Dunkler Hintergrund. Speichern behält sie, Benutzen bis
+            zum nächsten Start des Amiga, Abbrechen verwirft sie. Neue
+            Fenster beginnen mit ihnen; offene behalten ihre eigenen.
+  Fenster   Einstellungen > Rückblick und Einstellungen > Farben des
+            Fensters ändern nur dieses Fenster, nie die Vorgaben oder
+            eine Datei; Einstellungen > Vorgaben wiederherstellen gibt
+            ihm die aktuellen Vorgaben. Ein kürzerer Rückblick wirft die
+            ältesten Zeilen weg; die Leseposition bleibt.
+
+Der Rückblick belegt Speicher erst, wenn Zeilen ankommen (eine volle
+Zeile mit 80 Spalten etwa 330 Bytes, eine kurze wenige; 10000 volle
+Zeilen etwa 3,3 MB) und nie die letzten 512 KiB des Amiga: Bei
+Speichermangel hält er weniger Zeilen, und die Shell arbeitet weiter.
+Text wird immer lesbar auf seinem Hintergrund gezeichnet: Cyan, Weiß
+oder Grau auf dem grauen Workbench-Hintergrund erscheinen auf einem
+tieferen oder RTG-Bildschirm dunkler, auf einem Vier-Farben-Bildschirm
+schwarz (Heller Hintergrund zeigt dort Blau auf Weiß).
+
+@{b}Wenn die Sitzung endet@{ub}
+Endet die Shell, zeigt das Fenster den Rückgabewert; bricht die
+Verbindung ab, sagt es das. Das Fenster bleibt offen, bis es
+geschlossen wird; Getipptes wird nicht erneut gesendet. Für eine neue
+Sitzung ein neues Fenster öffnen. Eine Anfrage, die 60 Sekunden ohne
+Antwort bleibt, trennt die Verbindung.
+
+@{b}Grenzen@{ub}
+Vier Fenster; höchstens 10000 Zeilen Rückblick je Fenster (weniger bei
+Speichermangel); der Amiga-Zeichensatz; ein einzelner Ausgabeschub über
+256 KiB wird mit einem Hinweis übersprungen. Eine verlorene Sitzung
+wird nicht fortgesetzt; das Gateway beendet sie nach seiner Wartezeit
+(Vorgabe 300 Sekunden).
+
+@{"Inhalt" LINK MAIN}    @{"Weiter" LINK Settings}
+@endnode
+
+@node Settings "Das Einstellungsfenster"
+@{b}Das Einstellungsfenster@{ub}
+
+Projekt > Einstellungen ... (Rechts-Amiga+E) öffnet es; Projekt > Über
+AmiCrab ... öffnet es auf der Seite Info. Seiten:
+
+  Verbindung  Adresse, Port, wss://, Fingerabdruck, Token, Verbindung
+              testen, Neu koppeln (@{"Verbindung" LINK Connection})
+  Gateways    bis zu fünf Profile: Neu, Entfernen, Als Standard
+  Amiga       Gerätename, Vertrauensmodus TRUSTED (@{"Node" LINK Node})
+  Chat        Standard-Sitzung, Nachrichten je Verlaufsseite (0-200,
+              Vorgabe 200), Live-Aktualisierung, Fensterposition,
+              eigener Bildschirm, Screenshot-Tastenkürzel
+  Anzeige     Farbe und Stil deiner Nachrichten und der Antworten (auf
+              einem sehr niedrigen Bildschirm auch die Screenshot-
+              Tastenkürzel)
+  Terminal    Vorgaben neuer Terminalfenster
+  Info        Version, Autor, Lizenz, Anleitung öffnen ...
+
+@{b}Benutzen, Speichern und Abbrechen@{ub}
+
+  Benutzen   wendet die Einstellungen bis zum nächsten Start des Amiga
+             an (ENV:); "Benutzt (nur ENV:, bis zum Neustart)"
+  Speichern  wendet sie an und behält sie (ENV: und ENVARC:);
+             "Gespeichert (ENV: und ENVARC:)"
+  Abbrechen  verwirft die Änderungen
+
+Benutzen, Speichern und Abbrechen schließen das Fenster, wie bei den
+Amiga-Voreinstellungen. Benutzen oder Speichern behalten das offene Gespräch, außer du hast die
+Standard-Sitzung oder das aktive Gateway geändert. Schlägt ein Speichern
+fehl, werden die alten gespeicherten Einstellungen zurückgeschrieben,
+das Fenster bleibt offen und sagt, was nicht gespeichert wurde (ein
+getippter Token bleibt für den nächsten Versuch). "Nicht gespeichert;
+ENV:/ENVARC: evtl. inkonsistent" heißt, auch das schlug fehl: erneut
+Speichern. Eine Einstellungsdatei, die existiert, aber nicht lesbar
+ist, stoppt das Speichern, bevor etwas geschrieben wird.
+
+@{b}Passend zum Bildschirm@{ub}
+
+Ist die Bildschirmschrift zu breit, nutzen die Reiter und nötigenfalls
+das ganze Fenster topaz 8. Passt selbst die kompakte Anordnung nicht
+(etwa NTSC 640x200), wandern die Screenshot-Tastenkürzel von Chat nach
+Anzeige, damit jede Seite und Speichern, Benutzen und Abbrechen auf dem
+Bildschirm bleiben. Gespeicherte Einstellungen und Kopplungen ändert
+das nicht.
+
+Die Abfrage Modus ... (eigener Bildschirm) läuft für sich; bis sie
+geschlossen ist, lässt sich das Einstellungsfenster nicht bedienen,
+speichern oder schließen.
 
 @{"Inhalt" LINK MAIN}    @{"Weiter" LINK Node}
 @endnode
@@ -235,20 +1000,36 @@ oder Beenden läuft. Die LED zeigt nicht die Chatverbindung.
 
 @{b}Vertrauensmodus@{ub} (Projekt > Einstellungen ... > Amiga)
 
-  SAFE      Standard. Nur wenige harmlose Programme laufen ohne
-            Freigabe; alles andere braucht eine Freigabe am Gateway.
+  SAFE      Standard. Ohne Freigabe laufen nur C:Version ohne Argumente
+            und C:List ohne TO; alles andere braucht eine Freigabe am
+            Gateway.
   TRUSTED   Kästchen "Vertrauensmodus TRUSTED (alle Befehle ohne
             Freigabe)". Jeder Befehl läuft ohne Freigabe. Nur wählen,
             wenn der Agent auf diesem Amiga alles tun darf.
 
-Die Änderung gilt nach einem Neustart des Node (Start-OpenClawNode).
+In beiden Modi verweigert der Node Dateizugriffe auf seine eigene
+Identität, Tokens, Zugangsdaten, Prefs und Update-Dateien. In SAFE
+verweigert er außerdem Schreiben, Umbenennen und Löschen an
+Systemorten (C:, S:, L:, LIBS:, DEVS:, ENV:, ENVARC: und weitere),
+Änderungen an seinen eigenen Programmen und app.update: Dafür genügt
+die Freigabe eines Aufrufers nicht. Ein Wechsel des Modus gilt nach
+einem Neustart des Node (Start-OpenClawNode).
+
+Befehle laufen mit Zeitlimit (dem der Anfrage, sonst 120 s); danach
+erhalten sie CTRL-C, und die Antwort sagt das. Währenddessen hält der
+Node seine Verbindung und beantwortet andere Anfragen mit "busy".
+
+@{b}Gerätename@{ub} (Seite Amiga) ist ein optionaler Name für diesen
+Amiga, bis 32 Zeichen; ein laufender Node meldet sich nach Benutzen oder
+Speichern damit neu an, sobald er etwa 5 Sekunden untätig war.
 
 @{b}Shell-Befehle@{ub} (in der AmiCrab-Schublade; anderswo den vollen Pfad
 in Anführungszeichen, etwa Execute "Work:Meine Tools/AmiCrab/Start-OpenClawNode")
 
   Execute Start-OpenClawNode   startet den Node (abgekoppelt)
   Execute Stop-OpenClawNode    beendet den Node
-  OpenClawStart STATUS         Rückgabewert 0, wenn der Node läuft
+  OpenClawStart STATUS         Rückgabewert 0, wenn der Node läuft,
+                               sonst 5
 
 Autostart: Execute "<Schublade>/Start-OpenClawNode" in S:User-Startup
 eintragen.
@@ -260,6 +1041,59 @@ Node-Anmeldung pro Gerät.
 höchstens 32 KiB). Nachrichteninhalte werden nie protokolliert. Das
 Protokoll dient der Diagnose und wird nicht übersetzt; es folgt nicht
 der Spracheinstellung.
+
+@{"Inhalt" LINK MAIN}    @{"Weiter" LINK Keys}
+@endnode
+
+@node Keys "Menüs und Tastenkürzel"
+@{b}Menüs des Chatfensters@{ub} (Rechts-Amiga plus Taste)
+
+  Projekt > Einstellungen ...                    E
+  Projekt > Screenshot-Optionen ...              O
+  Projekt > Gateway-Terminal ...                 T
+  Projekt > Nach Updates suchen ...              U
+  Projekt > Update-Optionen ...                  -
+  Projekt > Über AmiCrab ...                     ?
+  Projekt > Beenden                              Q
+  Bearbeiten > Kopieren                          C
+  Bearbeiten > Einfügen                          V
+  Bearbeiten > Ungesendete Nachricht in die Eingabe  -
+
+@{b}Menüs des Terminalfensters@{ub}
+
+  Terminal > Kopieren                            C
+  Terminal > Einfügen                            V
+  Terminal > Rückblick löschen                   K
+  Terminal > Schließen                           W
+  Einstellungen > Rückblick > 256 ... 10000 Zeilen
+  Einstellungen > Farben > Workbench-Farben, Heller Hintergrund,
+                           Dunkler Hintergrund
+  Einstellungen > Vorgaben wiederherstellen
+
+@{b}Globale Tastenkürzel@{ub} (aus jedem Programm; Einstellungen > Chat)
+
+  Ctrl Alt S   Screenshot eines Rechtecks
+  Ctrl Alt F   Screenshot des ganzen Bildschirms
+  Ctrl Alt W   Screenshot des aktiven Fensters
+
+@{b}Fensterbeschriftungen@{ub}
+
+Jede Knopf- und Feldbeschriftung hat einen unterstrichenen Buchstaben,
+ihr Tastenkürzel, etwa Senden, Abbrechen, Leeren, Umbenennen, Datei...
+und Terminal. Ist ein Textfeld aktiv, tippen die Tasten hinein.
+
+@{b}Maus und weitere Tasten@{ub}
+
+  Return             neue Zeile in der Eingabe (nur Senden sendet)
+  Über Text ziehen   markieren; Doppelklick markiert ein Wort
+  Balken ziehen      Fensterbereiche anpassen; rechte Taste oder Esc
+                     bricht ab, Doppelklick stellt zurück
+  Icons ablegen      Dateien anhängen
+  Rechtsklick        Kontextmenü eines Chats in der Liste
+  Esc                bricht das Wählen eines Screenshot-Fensters oder
+                     -Rechtecks ab
+  Ganz nach oben     lädt ältere Nachrichten
+  Rechts-Amiga+X     leert das Token-Feld
 
 @{"Inhalt" LINK MAIN}    @{"Weiter" LINK Language}
 @endnode
@@ -322,6 +1156,31 @@ einen Fehler im Chatprofil nicht aus.
 Zweimal Neu koppeln ... drücken, einen frischen Gateway-Token
 eintragen, Benutzen, Nachricht senden und am Gateway freigeben.
 
+@{b}Eine Nachricht ging nicht hinaus@{ub}
+
+"Du (nicht gesendet, angehalten)": in diesem Chat erneut Senden
+drücken, sobald das Gateway erreichbar ist. "Du (nicht bestätigt)":
+nachsehen, ob sie angekommen ist; Bearbeiten > Ungesendete Nachricht in
+die Eingabe holt sie zurück, um sie noch einmal zu senden. Siehe
+@{"Senden und ungesendete Nachrichten" LINK Sending}.
+
+@{b}Ein Chat fehlt in der Liste@{ub}
+
+Ans Ende der Liste scrollen und "Weitere laden ..." anklicken. "Liste
+voll" heißt, es gibt mehr als 256 Chats: einige archivieren oder Suchen
+nutzen.
+
+@{b}Screenshot-Tastenkürzel tun nichts@{ub}
+
+In der Screenshot-Abfrage Tastenkürzel zeigen ... drücken: es nennt den
+Grund (abgeschaltet, ungültig, dieselbe Taste doppelt, aus in Exchange,
+nicht verfügbar).
+
+@{b}Terminal öffnet nicht@{ub}
+
+Das Fenster zeigt die Begründung des Gateways. Prüfe die Freigabe von
+operator.admin (Kapitel 4f) und dass der Chat gekoppelt ist.
+
 @{b}Oberfläche englisch, obwohl Deutsch bevorzugt ist@{ub}
 
 Prüfe, ob Catalogs/deutsch/OpenClaw.catalog in der AmiCrab-Schublade
@@ -334,6 +1193,15 @@ ist. Nach Änderungen AmiCrab neu starten.
 Die Statuszeile nennt den Grund: "Nicht installiert: ..." heißt, die
 Datei fehlt (neu installieren); "MultiView konnte nicht gestartet
 werden" heißt, SYS:Utilities/MultiView fehlt.
+
+@{b}Cursor und Eingabe in verschiedenen Zeilen@{ub}
+
+Steht der Cursor im Nachrichtenfeld in einer anderen Zeile als die, in
+die getippt wird, AmiCrab aus einer Shell mit
+COMPOSERLOG=RAM:composer-trace starten, den Fehler zeigen, beenden und
+die Datei dem Fehlerbericht beilegen. Sie enthält nur Zahlen (Spalte und
+Absatz des Cursors, erste angezeigte Zeile, Zeilenzahl, Klickpositionen),
+nie den Text und nie eine Taste.
 
 @{b}Probleme mit dem Node@{ub}
 

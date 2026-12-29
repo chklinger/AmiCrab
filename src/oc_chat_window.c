@@ -42,9 +42,84 @@ int oc_chat_window_layout_for(const oc_chat_window_screen *screen,
     return 1;
 }
 
+int oc_chat_composer_first_fix(unsigned long first, unsigned long entries,
+    unsigned long visible, unsigned long *fixed)
+{
+    unsigned long last;
+    /* The last first line that still fills the view; 0 while all fit. */
+    last = entries > visible ? entries - visible : 0UL;
+    /* An unsigned first line above last covers both the negative value
+     * (a 32-bit ULONG, 0xffffffff) and a view scrolled past the end. */
+    if (first <= last) return 0;
+    *fixed = (first & 0x80000000UL) != 0UL ? 0UL : last;
+    return 1;
+}
+
+int oc_chat_composer_shrunk(unsigned long prev_first, unsigned long prev_entries,
+    unsigned long first, unsigned long entries)
+{
+    if ((prev_first & 0x80000000UL) != 0UL || (first & 0x80000000UL) != 0UL) return 0;
+    return entries < prev_entries && first < prev_first;
+}
+
+void oc_chat_composer_track_reset(oc_chat_composer_track *track)
+{
+    track->valid = 0;
+    track->first = track->entries = 0UL;
+    track->base_first = track->base_entries = 0UL;
+    track->pending = 0;
+}
+
+void oc_chat_composer_track_note(oc_chat_composer_track *track, int has_first,
+    unsigned long first, int has_entries, unsigned long entries)
+{
+    unsigned long next_first;
+    unsigned long next_entries;
+    if (!has_first && !has_entries) return;
+    next_first = has_first ? first : track->first;
+    next_entries = has_entries ? entries : track->entries;
+    track->valid |= (has_first ? 1 : 0) | (has_entries ? 2 : 0);
+    if (track->valid != 3) {
+        track->first = track->base_first = next_first;
+        track->entries = track->base_entries = next_entries;
+        return;
+    }
+    /* Lines removed while the first line moved down in the same view
+     * (texteditor.gadget 47.69, Backspace right after Return, Return at a
+     * quick pace: 9 lines from line 4 became 8 lines from line 5): the
+     * gadget's numbers no longer follow its edit, so it is realigned as
+     * for a shrink. */
+    if ((track->first & 0x80000000UL) == 0UL && (next_first & 0x80000000UL) == 0UL &&
+            next_entries < track->entries && next_first > track->first) {
+        track->pending = 1;
+        track->base_first = next_first;
+        track->base_entries = next_entries;
+    /* The base is the view before the current run of falling values, so
+     * a shrink notified in two parts (lines, then first line) is one. */
+    } else if (next_first > track->first || next_entries > track->entries) {
+        track->base_first = next_first;
+        track->base_entries = next_entries;
+    } else if (oc_chat_composer_shrunk(track->base_first, track->base_entries,
+            next_first, next_entries)) {
+        track->pending = 1;
+        track->base_first = next_first;
+        track->base_entries = next_entries;
+    }
+    track->first = next_first;
+    track->entries = next_entries;
+}
+
+int oc_chat_composer_track_take(oc_chat_composer_track *track)
+{
+    int pending;
+    pending = track->pending;
+    track->pending = 0;
+    return pending;
+}
+
 const unsigned int oc_chat_controls[OC_CHAT_CONTROLS] = {
     OC_GID_INPUT, OC_GID_SEND, OC_GID_TREE, OC_GID_VIEW, OC_GID_ADD, OC_GID_REMOVE,
-    OC_GID_TITLE, OC_GID_RENAME, OC_GID_ABORT
+    OC_GID_TITLE, OC_GID_RENAME, OC_GID_ABORT, OC_GID_SHOT, OC_GID_ATTACH_REMOVE, OC_GID_FILE
 };
 
 void oc_chat_window_controls(const oc_chat_controls_input *input,
@@ -67,8 +142,20 @@ void oc_chat_window_controls(const oc_chat_controls_input *input,
     disabled[5] = locked || input->archive_view;
     disabled[6] = locked;
     disabled[7] = locked;
-    /* Abbrechen: the running command, or the open chat's own message. */
-    disabled[8] = !input->busy && !input->own_message_active;
+    /* Abbrechen: the running command, the open chat's own message, or a
+     * screenshot under way. */
+    disabled[8] = !input->busy && !input->own_message_active && !input->shot_active;
+    /* Screenshot: like the composer it needs an identity; only one capture
+     * runs at a time. It never waits for the worker: the picture joins the
+     * draft, Senden sends it. */
+    disabled[9] = input->need_identity || input->shot_active;
+    /* Remove: only while there is a picture to remove. */
+    disabled[10] = !input->draft_picture;
+    /* File...: like Screenshot, it needs an identity and never waits for
+     * the worker. It stays usable with four attachments (the press is
+     * answered by the limit text) and while the requester is open: there
+     * is never a second one, the press shows the open one (0.9.36). */
+    disabled[11] = input->need_identity != 0;
 }
 
 /* --- Window input ------------------------------------------------------- */

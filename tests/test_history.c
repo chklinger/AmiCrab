@@ -435,6 +435,8 @@ static void test_live_signals(void)
 {
     oc_history_live live;
     oc_chat_signal signal;
+    unsigned long before_sequence;
+    unsigned long before_gaps;
     char request[256];
     expect_true(oc_chat_session_keys_match("main", "agent:main:main") &&
         oc_chat_session_keys_match(" Agent:Main:Main ", "agent:main:main") &&
@@ -507,6 +509,43 @@ static void test_live_signals(void)
     build_event(16UL, "chat", "{\"runId\":\"r\",\"sessionKey\":\"agent:main:main\",\"seq\":5,\"state\":\"delta\"}");
     expect_true(oc_chat_decode_session_signal(json, strlen(json), "agent:main:main", tokens, 6U, &signal) ==
         OC_OK && signal.kind == OC_CHAT_SIGNAL_NONE, "unreadable live output is only skipped");
+    /* Review A-02: a chat frame too large to read may end a run. */
+    build_event(17UL, "chat", "{\"runId\":\"r\",\"sessionKey\":\"agent:main:main\",\"seq\":6,\"state\":\"final\"}");
+    expect_true(oc_chat_decode_session_signal(json, strlen(json), "agent:main:main", tokens, 6U, &signal) ==
+        OC_BUFFER_TOO_SMALL && signal.has_sequence && signal.sequence == 17UL,
+        "unreadable chat final is unknown, outer seq kept");
+    expect_true(oc_history_live_feed(&live, OC_BUFFER_TOO_SMALL, &signal) == OC_HISTORY_LIVE_REFRESH &&
+        live.lost == 3UL && oc_history_live_take_refresh(&live), "unreadable chat final refreshes the tail");
+    build_event(18UL, "chat", "{\"runId\":\"r\",\"sessionKey\":\"agent:main:main\",\"seq\":7,\"state\":\"aborted\"}");
+    expect_true(oc_chat_decode_session_signal(json, strlen(json), "agent:main:main", tokens, 6U, &signal) ==
+        OC_BUFFER_TOO_SMALL, "unreadable chat abort is unknown");
+    build_event(19UL, "chat", "{\"runId\":\"r\",\"sessionKey\":\"agent:main:main\",\"seq\":8,\"state\":\"error\"}");
+    expect_true(oc_chat_decode_session_signal(json, strlen(json), "agent:main:main", tokens, 6U, &signal) ==
+        OC_BUFFER_TOO_SMALL, "unreadable chat error is unknown");
+    /* A delta whose text names the final state is still a delta: escaped. */
+    build_event(20UL, "chat", "{\"runId\":\"r\",\"sessionKey\":\"agent:main:main\",\"seq\":9,"
+        "\"state\":\"delta\",\"deltaText\":\"{\\\"state\\\":\\\"final\\\"}\"}");
+    expect_true(oc_chat_decode_session_signal(json, strlen(json), "agent:main:main", tokens, 6U, &signal) ==
+        OC_OK && signal.kind == OC_CHAT_SIGNAL_NONE, "unreadable delta quoting a final is skipped");
+    /* No readable state at all: counted as unknown, never as a delta. */
+    build_event(21UL, "chat", "{\"runId\":\"r\",\"sessionKey\":\"agent:main:main\",\"seq\":10,\"state\" : \"final\"}");
+    expect_true(oc_chat_decode_session_signal(json, strlen(json), "agent:main:main", tokens, 6U, &signal) ==
+        OC_BUFFER_TOO_SMALL, "unreadable chat of unknown spelling is unknown");
+    /* Agent frames stay display only. */
+    build_event(22UL, "agent", "{\"runId\":\"r\",\"sessionKey\":\"agent:main:main\",\"seq\":11,\"stream\":\"assistant\"}");
+    expect_true(oc_chat_decode_session_signal(json, strlen(json), "agent:main:main", tokens, 6U, &signal) ==
+        OC_OK && signal.kind == OC_CHAT_SIGNAL_NONE, "unreadable agent output is only skipped");
+    /* Review A-01: a targeted session.message has no outer seq; the seq in
+     * its payload must not move the connection's numbering. */
+    strcpy(json, "{\"type\":\"event\",\"event\":\"session.message\",\"payload\":{\"sessionKey\":"
+        "\"agent:main:other\",\"message\":{\"__openclaw\":{\"id\":\"m\",\"seq\":900}}}}");
+    expect_true(oc_chat_decode_session_signal(json, strlen(json), "agent:main:main", tokens, TOKENS, &signal) ==
+        OC_OK && !signal.has_sequence, "payload seq of a targeted event is not the outer seq");
+    before_sequence = live.last_sequence;
+    before_gaps = live.gaps;
+    expect_true(oc_history_live_feed(&live, OC_OK, &signal) == OC_HISTORY_LIVE_IGNORE &&
+        live.last_sequence == before_sequence && live.gaps == before_gaps,
+        "payload seq neither jumps nor opens a gap");
     strcpy(json, "{\"type\":\"res\",\"id\":\"9\",\"ok\":true}");
     expect_true(oc_chat_decode_session_signal(json, strlen(json), "main", tokens, TOKENS, &signal) ==
         OC_INVALID_ARGUMENT, "responses are not events");

@@ -135,6 +135,13 @@ UnSet amicrabupdate
 ; Node trust mode: an existing choice stays; new installs start SAFE.
 ; Edit OpenClawNode.prefs in the drawer to EXEC=TRUSTED to allow agents
 ; every command and file change without approval (see README.txt).
+; A save interrupted between its two renames left only the backup: it is
+; the user's file and comes back first (not a new install).
+If NOT EXISTS AmiCrabInstall:OpenClawNode.prefs
+  If EXISTS AmiCrabInstall:OpenClawNode.prefs.bak
+    Rename AmiCrabInstall:OpenClawNode.prefs.bak AmiCrabInstall:OpenClawNode.prefs QUIET
+  EndIf
+EndIf
 If NOT EXISTS AmiCrabInstall:OpenClawNode.prefs
   Echo "EXEC=SAFE" >AmiCrabInstall:OpenClawNode.prefs
 EndIf

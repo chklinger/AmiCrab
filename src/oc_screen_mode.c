@@ -254,3 +254,99 @@ int oc_screen_window_box(unsigned long screen_width, unsigned long screen_height
     *height = screen_height - first;
     return 1;
 }
+
+static unsigned long tab_row_need(const unsigned long *widths, unsigned int count)
+{
+    unsigned long need;
+    unsigned int i;
+    need = OC_SCREEN_TAB_ENDS;
+    for (i = 0U; i < count; i++) need += widths[i] + OC_SCREEN_TAB_FRAME;
+    return need;
+}
+
+int oc_screen_tab_row(const unsigned long *screen_widths, const unsigned long *fallback_widths,
+    unsigned int count, unsigned long screen_width, unsigned long *min_width)
+{
+    unsigned long room;
+    unsigned long need;
+    unsigned long fallback;
+    if (min_width == NULL) return 0;
+    room = screen_width > OC_SCREEN_TAB_MARGIN ? screen_width - OC_SCREEN_TAB_MARGIN : 0UL;
+    if (screen_widths == NULL) {
+        *min_width = room;
+        return 0;
+    }
+    need = tab_row_need(screen_widths, count);
+    if (need <= room) {
+        *min_width = need;
+        return 0;
+    }
+    /* A wider screen font on a narrow screen: the last tabs would be left
+     * out, so the row's titles take the fallback font when that fits
+     * (or at least is narrower). */
+    if (fallback_widths != NULL) {
+        fallback = tab_row_need(fallback_widths, count);
+        if (fallback < need) {
+            *min_width = fallback < room ? fallback : room;
+            return 1;
+        }
+    }
+    *min_width = room;
+    return 0;
+}
+
+/* Pixels by which a size passes the screen, in both directions. */
+static unsigned long overflow(unsigned long screen_width, unsigned long screen_height,
+    unsigned long width, unsigned long height)
+{
+    unsigned long over;
+    over = width > screen_width ? width - screen_width : 0UL;
+    over += height > screen_height ? height - screen_height : 0UL;
+    return over;
+}
+
+int oc_screen_prefs_font(unsigned long screen_width, unsigned long screen_height,
+    unsigned long need_width, unsigned long need_height,
+    unsigned long fallback_width, unsigned long fallback_height)
+{
+    unsigned long over;
+    over = overflow(screen_width, screen_height, need_width, need_height);
+    if (over == 0UL) return 0;
+    if (fallback_width == 0UL && fallback_height == 0UL) return 0;
+    return overflow(screen_width, screen_height, fallback_width, fallback_height) < over;
+}
+
+unsigned int oc_screen_prefs_layout(unsigned long screen_width, unsigned long screen_height,
+    const unsigned long *widths, const unsigned long *heights, unsigned int count)
+{
+    unsigned int i;
+    unsigned int best;
+    unsigned long best_over;
+    unsigned long over;
+    int found;
+    if (widths == NULL || heights == NULL) return 0U;
+    best = 0U;
+    best_over = 0UL;
+    found = 0;
+    for (i = 0U; i < count; i++) {
+        if (widths[i] == 0UL && heights[i] == 0UL) continue;
+        over = overflow(screen_width, screen_height, widths[i], heights[i]);
+        if (over == 0UL) return i;
+        if (!found || over < best_over) {
+            best = i;
+            best_over = over;
+            found = 1;
+        }
+    }
+    return best;
+}
+
+int oc_screen_prefs_status_beside(unsigned int variant)
+{
+    return variant == OC_SCREEN_PREFS_COMPACT || variant == OC_SCREEN_PREFS_SHORT;
+}
+
+int oc_screen_prefs_hotkeys_apart(unsigned int variant)
+{
+    return variant == OC_SCREEN_PREFS_SHORT;
+}

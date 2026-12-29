@@ -194,8 +194,10 @@ static void test_parse_tolerance(void)
     expect_true(oc_config_parse(&config, bad_known_values,
         strlen(bad_known_values), error, sizeof(error)) != OC_CONFIG_OK,
         "recognized invalid values fail instead of using defaults");
+    /* 1.0.20 (B-W6): a bad option line keeps its default, never the file. */
     expect_true(oc_config_parse(&config, bad_color, strlen(bad_color), error,
-        sizeof(error)) != OC_CONFIG_OK, "invalid RGB is rejected");
+        sizeof(error)) == OC_CONFIG_OK &&
+        config.user_rgb == OC_CONFIG_DEFAULT_USER_RGB, "invalid RGB keeps the default");
     expect_true(oc_config_parse(&config, bad_tls, strlen(bad_tls), error,
         sizeof(error)) != OC_CONFIG_OK, "invalid TLS fingerprint is rejected");
     {
@@ -213,6 +215,125 @@ static void test_parse_tolerance(void)
 
     expect_true(oc_config_parse(&config, "", 0U, error, sizeof(error)) == OC_CONFIG_OK,
         "empty file parses as defaults");
+}
+
+/*
+ * 1.0.20 (B-W6): one bad display option (WINDOW, LIVE, REMEMBERWIN,
+ * HISTORY, colours and styles) keeps its default; the Gateways survive.
+ * Gateway fields, FORMAT, ACTIVE and SESSION stay strict.
+ */
+static void test_option_lines_keep_gateways(void)
+{
+    static const char *const bad_lines[] = {
+        "WINDOW=1,2,3\n", "WINDOW=a,b,c,d\n", "WINDOW=0,0,99999,10\n",
+        "LIVE=yes\n", "REMEMBERWIN=2\n", "HISTORY=lots\n", "HISTORY=99999\n",
+        "USERCOLOR=12345G\n", "USERSYSTEMCOLOR=x\n", "USERBOLD=2\n", "USERITALIC=\n",
+        "ASSISTANTCOLOR=1234567\n", "ASSISTANTSYSTEMCOLOR=on\n", "ASSISTANTBOLD=-1\n",
+        "ASSISTANTITALIC=true\n"
+    };
+    static const char head[] =
+        "FORMAT=1\nACTIVE=2\nGATEWAY1.NAME=Home\nGATEWAY1.HOST=192.0.2.1\n"
+        "GATEWAY1.PORT=18789\nGATEWAY2.NAME=Lab\nGATEWAY2.HOST=192.0.2.2\n"
+        "GATEWAY2.PORT=18790\nLIVE=0\nREMEMBERWIN=0\nHISTORY=50\n"
+        "WINDOW=5,6,700,400\nUSERBOLD=1\nASSISTANTCOLOR=ABCDEF\n";
+    oc_app_config config;
+    char error[OC_CONFIG_ERROR_CAPACITY];
+    char text[OC_CONFIG_FILE_CAPACITY];
+    unsigned int i;
+    for (i = 0U; i < sizeof(bad_lines) / sizeof(bad_lines[0]); i++) {
+        int ok;
+        strcpy(text, head);
+        strcat(text, bad_lines[i]);
+        ok = oc_config_parse(&config, text, strlen(text), error, sizeof(error)) == OC_CONFIG_OK &&
+            config.profile_count == 2U && config.active == 1U &&
+            strcmp(config.profiles[0].host, "192.0.2.1") == 0 &&
+            strcmp(config.profiles[1].host, "192.0.2.2") == 0 &&
+            config.profiles[1].port == 18790U &&
+            /* The earlier valid line of the same key still counts. */
+            config.live_updates == 0 && config.remember_window == 0 &&
+            config.history_limit == 50U && config.win_width == 700UL &&
+            config.win_left == 5L && config.user_bold == 1 &&
+            config.assistant_rgb == 0xABCDEFUL;
+        if (!ok) printf("  bad line kept the gateways? %s", bad_lines[i]);
+        expect_true(ok, "a bad option line keeps the Gateways and earlier values");
+    }
+    /* Alone (no earlier line): the compiled default. */
+    {
+        static const char lone[] = "GATEWAY1.HOST=192.0.2.1\nLIVE=7\nWINDOW=x\n";
+        (void)oc_config_parse(&config, lone, strlen(lone), error, sizeof(error));
+    }
+    expect_true(strcmp(config.profiles[0].host, "192.0.2.1") == 0 &&
+        config.live_updates == 1 && config.win_width == 0UL,
+        "a lone bad option line falls back to the default");
+    /* Gateway data and the file's structure are still checked. */
+    strcpy(text, head);
+    strcat(text, "GATEWAY2.PORT=0\n");
+    expect_true(oc_config_parse(&config, text, strlen(text), error, sizeof(error)) != OC_CONFIG_OK,
+        "an invalid Gateway field still fails");
+    strcpy(text, head);
+    strcat(text, "SESSION=bad session\n");
+    expect_true(oc_config_parse(&config, text, strlen(text), error, sizeof(error)) != OC_CONFIG_OK,
+        "an invalid session key still fails");
+}
+
+/*
+ * 1.0.20 (B-W6): the parser takes the last line of a key; a partial save
+ * replaces the first and drops later exact duplicates, so what is written
+ * is what is read back. Other spellings are left byte for byte (the
+ * parser ignores them).
+ */
+static void test_partial_save_duplicates(void)
+{
+    static const char dup[] =
+        "FORMAT=1\nGATEWAY1.HOST=192.0.2.1\nWINDOW=1,2,300,200\nSHOT=WINDOW\n"
+        "SHOTDELAY=3\nWINDOW=9,9,999,999\nSHOT=SCREEN\nwindow=7,7,7,7\nZZ=keep\n"
+        "SHOTDELAY=4\r\nTERMLINES=256\nTERMLINES=1000\n";
+    static const char node[] = "EXEC=SAFE\nHOST=h\nexec=TRUSTED\nEXEC=SAFE\n";
+    oc_app_config config;
+    oc_app_config loaded;
+    oc_shot_options shot;
+    char merged[OC_CONFIG_FILE_CAPACITY];
+    char error[OC_CONFIG_ERROR_CAPACITY];
+    oc_config_defaults(&config);
+    config.win_left = 40L;
+    config.win_top = 50L;
+    config.win_width = 640UL;
+    config.win_height = 220UL;
+    expect_true(oc_config_set_window_box(dup, strlen(dup), &config, merged, sizeof(merged)) ==
+            OC_CONFIG_OK &&
+        strcmp(merged,
+            "FORMAT=1\nGATEWAY1.HOST=192.0.2.1\nWINDOW=40,50,640,220\nSHOT=WINDOW\n"
+            "SHOTDELAY=3\nSHOT=SCREEN\nwindow=7,7,7,7\nZZ=keep\n"
+            "SHOTDELAY=4\r\nTERMLINES=256\nTERMLINES=1000\n") == 0,
+        "window box: later WINDOW= duplicate dropped, other lines byte for byte");
+    expect_true(oc_config_parse(&loaded, merged, strlen(merged), error, sizeof(error)) ==
+            OC_CONFIG_OK && loaded.win_left == 40L && loaded.win_width == 640UL,
+        "window box: the box written is the box read");
+    oc_shot_options_defaults(&shot);
+    shot.mode = OC_SHOT_MODE_WINDOW;
+    shot.delay = 7U;
+    shot.hide = 0;
+    expect_true(oc_config_set_shot_defaults(dup, strlen(dup), &shot, merged, sizeof(merged)) ==
+            OC_CONFIG_OK && strstr(merged, "SHOT=SCREEN") == NULL &&
+        strstr(merged, "SHOTDELAY=4") == NULL && strstr(merged, "SHOTDELAY=7\n") != NULL &&
+        strstr(merged, "WINDOW=9,9,999,999\n") != NULL,
+        "shot defaults: later SHOT duplicates dropped");
+    expect_true(oc_config_parse(&loaded, merged, strlen(merged), error, sizeof(error)) ==
+            OC_CONFIG_OK && loaded.shot.mode == OC_SHOT_MODE_WINDOW && loaded.shot.delay == 7U &&
+        loaded.shot.hide == 0, "shot defaults: the options written are the options read");
+    /* The first line of a key matches in any case and is rewritten in the
+     * canonical spelling; a later exact duplicate is dropped, another
+     * spelling stays byte for byte. */
+    expect_true(oc_config_set_shot_defaults("FORMAT=1\nshot=window\nSHOT=RECT\nShot=x\n",
+            strlen("FORMAT=1\nshot=window\nSHOT=RECT\nShot=x\n"), &shot, merged, sizeof(merged)) ==
+            OC_CONFIG_OK &&
+        strcmp(merged, "FORMAT=1\nSHOT=WINDOW\nShot=x\nSHOTDELAY=7\nSHOTHIDE=0\n") == 0,
+        "partial save: first line of a key in any case replaced, later exact duplicate dropped");
+    /* Node prefs: one EXEC= line, whichever spelling came later. */
+    expect_true(oc_config_set_prefs_line(node, strlen(node),
+            "EXEC", "TRUSTED", merged, sizeof(merged)) == OC_CONFIG_OK &&
+        strcmp(merged, "EXEC=TRUSTED\nHOST=h\n") == 0,
+        "node prefs: later EXEC= duplicates dropped");
 }
 
 static void test_profiles_and_ids(void)
@@ -299,6 +420,172 @@ static void test_prefs_lines(void)
             sizeof(output)) == OC_CONFIG_OK && strcmp(output, "TRUSTED") == 0,
             "CR is trimmed from the value");
     }
+}
+
+/* #5 (B-2): a profile keeps its credential/token files when one before it
+ * is removed; files written without FILES keep the old names. */
+static void test_profile_file_slots(void)
+{
+    oc_app_config config;
+    oc_app_config parsed;
+    char text[OC_CONFIG_FILE_CAPACITY];
+    char error[OC_CONFIG_ERROR_CAPACITY];
+    unsigned int i;
+
+    oc_config_defaults(&config);
+    strcpy(config.profiles[0].host, "a.lan");
+    for (i = 1U; i < 3U; i++) {
+        expect_true(oc_config_add_profile(&config) == (int)i, "file slot profile added");
+        strcpy(config.profiles[i].host, i == 1U ? "b.lan" : "c.lan");
+    }
+    expect_true(config.profiles[0].file_slot == 0U && config.profiles[1].file_slot == 1U &&
+        config.profiles[2].file_slot == 2U, "new profiles take their position's files");
+    expect_true(oc_config_write(&config, text, sizeof(text)) == OC_CONFIG_OK &&
+        strstr(text, ".FILES=") == NULL, "positional files write no FILES line");
+
+    /* Three paired Gateways, the middle one removed: the third keeps .3. */
+    config.active = 2U;
+    expect_true(oc_config_remove_profile(&config, 1U) == 1 && config.active == 1U &&
+        strcmp(config.profiles[1].host, "c.lan") == 0 &&
+        config.profiles[1].file_slot == 2U, "moved-up profile keeps its file slot");
+    expect_true(config.retired_files == (1U << 1U), "removed profile's slot is retired");
+    expect_true(oc_config_file_slots_used(&config) == ((1U << 0U) | (1U << 2U)),
+        "used file slots");
+    expect_true(oc_config_write(&config, text, sizeof(text)) == OC_CONFIG_OK &&
+        strstr(text, "GATEWAY2.FILES=3\n") != NULL &&
+        strstr(text, "GATEWAY1.FILES") == NULL, "moved profile saves its file slot");
+    expect_true(oc_config_parse(&parsed, text, strlen(text), error, sizeof(error)) ==
+        OC_CONFIG_OK && parsed.profile_count == 2U && parsed.active == 1U &&
+        parsed.profiles[0].file_slot == 0U && parsed.profiles[1].file_slot == 2U &&
+        parsed.retired_files == 0U, "file slots survive the round trip");
+
+    /* A new profile avoids the slot retired in this copy. */
+    expect_true(oc_config_add_profile(&config) == 2 && config.profiles[2].file_slot == 3U,
+        "new profile avoids the retired slot");
+    /* Only when nothing else is left it takes a retired one. */
+    expect_true(oc_config_add_profile(&config) == 3 && config.profiles[3].file_slot == 4U,
+        "next free slot");
+    expect_true(oc_config_add_profile(&config) == 4 && config.profiles[4].file_slot == 1U,
+        "retired slot reused when the list is full");
+    expect_true(oc_config_add_profile(&config) < 0, "file slot list bounded");
+
+    /* Files of earlier versions (no FILES): positions as before. */
+    {
+        const char *legacy =
+            "FORMAT=1\nACTIVE=2\nGATEWAY1.NAME=A\nGATEWAY1.HOST=a.lan\n"
+            "GATEWAY2.NAME=C\nGATEWAY2.HOST=c.lan\n";
+        expect_true(oc_config_parse(&parsed, legacy, strlen(legacy), error, sizeof(error)) ==
+            OC_CONFIG_OK && parsed.profiles[0].file_slot == 0U &&
+            parsed.profiles[1].file_slot == 1U, "legacy file keeps positional files");
+    }
+    /* Hand-edited collisions or bad values never share a file. */
+    {
+        const char *collide =
+            "FORMAT=1\nGATEWAY1.NAME=A\nGATEWAY1.HOST=a.lan\nGATEWAY1.FILES=2\n"
+            "GATEWAY2.NAME=C\nGATEWAY2.HOST=c.lan\n";
+        const char *bad =
+            "FORMAT=1\nGATEWAY1.NAME=A\nGATEWAY1.HOST=a.lan\nGATEWAY1.FILES=9\n"
+            "GATEWAY2.NAME=C\nGATEWAY2.HOST=c.lan\nGATEWAY2.FILES=x\n";
+        expect_true(oc_config_parse(&parsed, collide, strlen(collide), error, sizeof(error)) ==
+            OC_CONFIG_OK && parsed.profiles[0].file_slot == 0U &&
+            parsed.profiles[1].file_slot == 1U, "colliding file slots fall back to positions");
+        expect_true(oc_config_parse(&parsed, bad, strlen(bad), error, sizeof(error)) ==
+            OC_CONFIG_OK && parsed.profile_count == 2U &&
+            parsed.profiles[0].file_slot == 0U && parsed.profiles[1].file_slot == 1U,
+            "bad FILES values are ignored");
+    }
+    /* The model never writes two profiles on one file. */
+    oc_config_defaults(&config);
+    strcpy(config.profiles[0].host, "a.lan");
+    (void)oc_config_add_profile(&config);
+    strcpy(config.profiles[1].host, "b.lan");
+    config.profiles[1].file_slot = 0U;
+    expect_true(oc_config_validate(&config, error, sizeof(error)) != OC_CONFIG_OK &&
+        oc_config_write(&config, text, sizeof(text)) == OC_CONFIG_INVALID_VALUE,
+        "shared file slot rejected");
+    config.profiles[1].file_slot = OC_CONFIG_PROFILES_MAX;
+    expect_true(oc_config_validate(&config, error, sizeof(error)) != OC_CONFIG_OK,
+        "out-of-range file slot rejected");
+
+    /* Full list with long values still fits the settings file. */
+    oc_config_defaults(&config);
+    for (i = 0U; i < OC_CONFIG_PROFILES_MAX; i++) {
+        if (i > 0U) (void)oc_config_add_profile(&config);
+        memset(config.profiles[i].name, 'N', OC_CONFIG_NAME_CAPACITY - 1U);
+        config.profiles[i].name[OC_CONFIG_NAME_CAPACITY - 1U] = '\0';
+        memset(config.profiles[i].host, 'h', OC_CONFIG_HOST_MAX);
+        config.profiles[i].host[OC_CONFIG_HOST_MAX] = '\0';
+        config.profiles[i].port = 65535U;
+        config.profiles[i].tls = 1;
+        strcpy(config.profiles[i].tls_fingerprint,
+            "00112233445566778899aabbccddeeffffeeddccbbaa99887766554433221100");
+    }
+    for (i = 0U; i < OC_CONFIG_PROFILES_MAX; i++)
+        config.profiles[i].file_slot = OC_CONFIG_PROFILES_MAX - 1U - i;
+    expect_true(oc_config_validate(&config, error, sizeof(error)) == OC_CONFIG_OK,
+        "long full list valid");
+    expect_true(oc_config_write(&config, text, sizeof(text)) == OC_CONFIG_OK &&
+        oc_config_parse(&parsed, text, strlen(text), error, sizeof(error)) == OC_CONFIG_OK &&
+        parsed.profiles[0].file_slot == OC_CONFIG_PROFILES_MAX - 1U &&
+        parsed.profiles[OC_CONFIG_PROFILES_MAX - 1U].file_slot == 0U,
+        "long full list with FILES fits and round-trips");
+}
+
+/* #4 (B-1): OpenClawNode.prefs from Benutzen/Speichern, also before a
+ * Gateway was entered. */
+static void test_node_prefs_update(void)
+{
+    oc_config_profile profile;
+    char output[512];
+    char scratch[512];
+    const char *installed =
+        "; Node\nEXEC=SAFE\nHOST=old.lan\nPORT=1234\nTLS=0\nFUTUREKEY=keep me\n";
+
+    memset(&profile, 0, sizeof(profile));
+    profile.port = 18789U;
+    expect_true(oc_config_node_prefs_update(installed, strlen(installed), &profile,
+        "TRUSTED", "Amiga", output, scratch, sizeof(output)) == OC_CONFIG_OK &&
+        strcmp(output, "; Node\nEXEC=TRUSTED\nHOST=old.lan\nPORT=1234\nTLS=0\n"
+            "FUTUREKEY=keep me\nDEVICENAME=Amiga\n") == 0,
+        "unconfigured profile keeps the endpoint, writes mode and name");
+    expect_true(oc_config_node_prefs_update(NULL, 0U, &profile, "SAFE", "Amiga",
+        output, scratch, sizeof(output)) == OC_CONFIG_OK &&
+        strcmp(output, "EXEC=SAFE\nDEVICENAME=Amiga\n") == 0,
+        "unconfigured profile on a missing file writes no endpoint");
+
+    strcpy(profile.host, "gw.lan");
+    expect_true(oc_config_node_prefs_update(installed, strlen(installed), &profile,
+        "SAFE", "Amiga", output, scratch, sizeof(output)) == OC_CONFIG_OK &&
+        strcmp(output, "; Node\nEXEC=SAFE\nHOST=gw.lan\nPORT=18789\nTLS=0\n"
+            "FUTUREKEY=keep me\nTLSFINGERPRINT=\nDEVICENAME=Amiga\n") == 0,
+        "configured profile writes the endpoint, foreign lines survive");
+    /* The Amiga side reads into the scratch buffer. */
+    strcpy(scratch, installed);
+    expect_true(oc_config_node_prefs_update(scratch, strlen(scratch), &profile,
+        "SAFE", "Amiga", output, scratch, sizeof(output)) == OC_CONFIG_OK &&
+        strcmp(output, "; Node\nEXEC=SAFE\nHOST=gw.lan\nPORT=18789\nTLS=0\n"
+            "FUTUREKEY=keep me\nTLSFINGERPRINT=\nDEVICENAME=Amiga\n") == 0,
+        "text may be the scratch buffer");
+
+    profile.tls = 1;
+    expect_true(oc_config_node_prefs_update(installed, strlen(installed), &profile,
+        "SAFE", "Amiga", output, scratch, sizeof(output)) == OC_CONFIG_INVALID_VALUE,
+        "WSS without a pin is refused");
+    profile.tls = 0;
+    strcpy(profile.host, "bad host");
+    expect_true(oc_config_node_prefs_update(installed, strlen(installed), &profile,
+        "SAFE", "Amiga", output, scratch, sizeof(output)) == OC_CONFIG_INVALID_VALUE,
+        "an invalid host is still refused");
+    strcpy(profile.host, "gw.lan");
+    expect_true(oc_config_node_prefs_update(installed, strlen(installed), &profile,
+        "ROOT", "Amiga", output, scratch, sizeof(output)) == OC_CONFIG_INVALID_ARGUMENT,
+        "unknown mode refused");
+    expect_true(oc_config_node_prefs_update(installed, strlen(installed), &profile,
+        "SAFE", "Amiga", output, output, sizeof(output)) == OC_CONFIG_INVALID_ARGUMENT,
+        "scratch must differ from output");
+    expect_true(oc_config_node_prefs_update(installed, strlen(installed), &profile,
+        "SAFE", "Amiga", output, scratch, 40U) == OC_CONFIG_BUFFER_TOO_SMALL,
+        "short buffers refused");
 }
 
 static void test_write_bounds(void)
@@ -616,14 +903,309 @@ static void test_screen_settings(void)
         strstr(text, "IGNORED") == NULL, "diagnostic flag is not written");
 }
 
+/* Screenshot options and hotkey (0.9.27): they survive, older files get
+ * the defaults, and a bad line costs only itself. */
+static void test_shot_settings(void)
+{
+    oc_app_config config;
+    oc_app_config loaded;
+    char text[OC_CONFIG_FILE_CAPACITY];
+    char error[OC_CONFIG_ERROR_CAPACITY];
+    const char *old_file =
+        "FORMAT=1\nACTIVE=1\nGATEWAY1.NAME=Zuhause\nGATEWAY1.HOST=192.0.2.92\n"
+        "GATEWAY1.PORT=18789\nSESSION=agent:main:main\nHISTORY=200\nLIVE=1\n"
+        "REMEMBERWIN=1\n";
+    char with_shot[1024];
+
+    oc_config_defaults(&config);
+    expect_true(config.shot.mode == OC_SHOT_MODE_SCREEN && config.shot.delay == 0U &&
+        config.shot.hide == 0 && config.shot.hotkey_enabled == 1 &&
+        strcmp(config.shot.hotkey, OC_SHOT_HOTKEY_DEFAULT) == 0,
+        "default screenshot options: whole screen, hotkey ctrl alt s");
+    expect_true(oc_config_parse(&loaded, old_file, strlen(old_file), error,
+            sizeof(error)) == OC_CONFIG_OK &&
+        loaded.shot.mode == OC_SHOT_MODE_SCREEN && loaded.shot.hotkey_enabled == 1 &&
+        strcmp(loaded.shot.hotkey, "ctrl alt s") == 0,
+        "prior prefs without screenshot keys get the defaults");
+
+    config = loaded;
+    config.shot.mode = OC_SHOT_MODE_RECT;
+    config.shot.delay = 5U;
+    config.shot.hide = 1;
+    config.shot.hotkey_enabled = 0;
+    strcpy(config.shot.hotkey, "lcommand shift f10");
+    expect_true(oc_config_write(&config, text, sizeof(text)) == OC_CONFIG_OK &&
+        strstr(text, "SHOT=RECT\nSHOTDELAY=5\nSHOTHIDE=1\nHOTKEYON=0\n"
+            "HOTKEY=lcommand shift f10\n") != NULL,
+        "screenshot options serialize");
+    expect_true(oc_config_parse(&loaded, text, strlen(text), error, sizeof(error)) ==
+            OC_CONFIG_OK && loaded.shot.mode == OC_SHOT_MODE_RECT &&
+        loaded.shot.delay == 5U && loaded.shot.hide == 1 &&
+        loaded.shot.hotkey_enabled == 0 &&
+        strcmp(loaded.shot.hotkey, "lcommand shift f10") == 0,
+        "screenshot options round-trip");
+
+    /* Bad values keep their defaults and never cost the gateways. */
+    strcpy(with_shot, old_file);
+    strcat(with_shot, "SHOT=MOVIE\nSHOTDELAY=31\nSHOTHIDE=yes\nHOTKEYON=2\nHOTKEY=   \n");
+    expect_true(oc_config_parse(&loaded, with_shot, strlen(with_shot), error,
+            sizeof(error)) == OC_CONFIG_OK &&
+        strcmp(loaded.profiles[0].host, "192.0.2.92") == 0 &&
+        loaded.shot.mode == OC_SHOT_MODE_SCREEN && loaded.shot.delay == 0U &&
+        loaded.shot.hide == 0 && loaded.shot.hotkey_enabled == 1 &&
+        /* 0.9.37: a blank value is an empty one, which switches that one
+         * key off (up to 0.9.36 it kept the default). */
+        loaded.shot.hotkey[0] == '\0' &&
+        strcmp(loaded.shot.hotkey_screen, "ctrl alt f") == 0,
+        "malformed screenshot lines keep the defaults and the gateways");
+    strcpy(with_shot, old_file);
+    strcat(with_shot, "SHOT=WINDOW\nSHOTDELAY=30\nHOTKEY=  f9  \n");
+    expect_true(oc_config_parse(&loaded, with_shot, strlen(with_shot), error,
+            sizeof(error)) == OC_CONFIG_OK && loaded.shot.mode == OC_SHOT_MODE_WINDOW &&
+        loaded.shot.delay == 30U && strcmp(loaded.shot.hotkey, "f9") == 0,
+        "the longest delay and a padded hotkey load");
+
+    /* A description that cannot be a hotkey is never written. */
+    config = loaded;
+    strcpy(config.shot.hotkey, "a\nACTIVE=9");
+    expect_true(oc_config_write(&config, text, sizeof(text)) == OC_CONFIG_OK &&
+        strstr(text, "HOTKEY=") == NULL && strstr(text, "ACTIVE=9") == NULL,
+        "an implausible hotkey is not written");
+}
+
+/* 0.9.37: three hotkeys, one per mode; an empty one is off; Apply
+ * rewrites only the three SHOT lines of a settings text. */
+static void test_shot_hotkeys(void)
+{
+    oc_app_config config;
+    oc_app_config loaded;
+    char text[OC_CONFIG_FILE_CAPACITY];
+    char merged[OC_CONFIG_FILE_CAPACITY];
+    char error[OC_CONFIG_ERROR_CAPACITY];
+    oc_shot_options shot;
+    /* A 0.9.36 file with the user's own key for the one old hotkey. */
+    const char *old_file =
+        "FORMAT=1\nACTIVE=1\nGATEWAY1.NAME=Zuhause\nGATEWAY1.HOST=192.0.2.92\n"
+        "GATEWAY1.PORT=18789\nSESSION=agent:main:main\nHISTORY=200\nLIVE=1\n"
+        "REMEMBERWIN=1\nWINDOW=10,20,600,300\nSHOT=WINDOW\nSHOTDELAY=2\nSHOTHIDE=1\n"
+        "HOTKEYON=1\nHOTKEY=lcommand f10\n";
+    const char *foreign =
+        "FORMAT=1\nACTIVE=1\nGATEWAY1.HOST=192.0.2.92\nZZFUTURE=keep me\n"
+        "; a comment\nSHOT=RECT\nSHOTDELAY=0\nSHOTHIDE=0\nHOTKEY=ctrl alt s\n"
+        "WINDOW=1,2,3,4\nshotdelay=9\n";
+
+    oc_config_defaults(&config);
+    expect_true(strcmp(config.shot.hotkey, "ctrl alt s") == 0 &&
+        strcmp(config.shot.hotkey_screen, "ctrl alt f") == 0 &&
+        strcmp(config.shot.hotkey_window, "ctrl alt w") == 0,
+        "default hotkeys: rectangle S, screen F, window W");
+    expect_true(oc_config_write(&config, text, sizeof(text)) == OC_CONFIG_OK &&
+        strstr(text, "HOTKEY=ctrl alt s\nHOTKEYSCREEN=ctrl alt f\nHOTKEYWINDOW=ctrl alt w\n") != NULL,
+        "three hotkey lines serialize, HOTKEY= first");
+
+    /* Migration: the old key stays the rectangle's, the new keys default. */
+    expect_true(oc_config_parse(&loaded, old_file, strlen(old_file), error, sizeof(error)) ==
+            OC_CONFIG_OK && strcmp(loaded.shot.hotkey, "lcommand f10") == 0 &&
+        strcmp(loaded.shot.hotkey_screen, "ctrl alt f") == 0 &&
+        strcmp(loaded.shot.hotkey_window, "ctrl alt w") == 0 &&
+        loaded.shot.mode == OC_SHOT_MODE_WINDOW && loaded.shot.delay == 2U && loaded.shot.hide == 1,
+        "a 0.9.36 file keeps its key for the rectangle and its button defaults");
+
+    /* Empty: that key off (written and read back so); padding trimmed. */
+    config = loaded;
+    config.shot.hotkey_window[0] = '\0';
+    strcpy(config.shot.hotkey_screen, "rawkey help");
+    expect_true(oc_config_write(&config, text, sizeof(text)) == OC_CONFIG_OK &&
+        strstr(text, "HOTKEYSCREEN=rawkey help\nHOTKEYWINDOW=\n") != NULL,
+        "an empty hotkey is written as off");
+    expect_true(oc_config_parse(&loaded, text, strlen(text), error, sizeof(error)) == OC_CONFIG_OK &&
+        loaded.shot.hotkey_window[0] == '\0' && strcmp(loaded.shot.hotkey_screen, "rawkey help") == 0 &&
+        strcmp(loaded.shot.hotkey, "lcommand f10") == 0,
+        "hotkeys round-trip, one switched off");
+    strcpy(text, old_file);
+    strcat(text, "HOTKEY=\nHOTKEYSCREEN=  f2 \nHOTKEYWINDOW=a\001b\n");
+    expect_true(oc_config_parse(&loaded, text, strlen(text), error, sizeof(error)) == OC_CONFIG_OK &&
+        loaded.shot.hotkey[0] == '\0' && strcmp(loaded.shot.hotkey_screen, "f2") == 0 &&
+        strcmp(loaded.shot.hotkey_window, "ctrl alt w") == 0,
+        "empty is off, padding trimmed, an implausible key keeps its default");
+    config = loaded;
+    strcpy(config.shot.hotkey_window, "x\nACTIVE=3");
+    expect_true(oc_config_write(&config, text, sizeof(text)) == OC_CONFIG_OK &&
+        strstr(text, "HOTKEYWINDOW=") == NULL && strstr(text, "ACTIVE=3") == NULL,
+        "an implausible window key is not written");
+
+    /* Apply: SHOT=, SHOTDELAY=, SHOTHIDE= only; the rest byte for byte. */
+    oc_shot_options_defaults(&shot);
+    shot.mode = OC_SHOT_MODE_SCREEN;
+    shot.delay = 12U;
+    shot.hide = 1;
+    strcpy(shot.hotkey, "must not be written");
+    expect_true(oc_config_set_shot_defaults(foreign, strlen(foreign), &shot, merged,
+            sizeof(merged)) == OC_CONFIG_OK &&
+        strcmp(merged,
+            "FORMAT=1\nACTIVE=1\nGATEWAY1.HOST=192.0.2.92\nZZFUTURE=keep me\n"
+            "; a comment\nSHOT=SCREEN\nSHOTDELAY=12\nSHOTHIDE=1\nHOTKEY=ctrl alt s\n"
+            "WINDOW=1,2,3,4\nshotdelay=9\n") == 0,
+        "Apply replaces the first of each SHOT line and keeps every other line");
+    expect_true(oc_config_set_shot_defaults("FORMAT=1\nLIVE=1", 15U, &shot, merged,
+            sizeof(merged)) == OC_CONFIG_OK &&
+        strcmp(merged, "FORMAT=1\nLIVE=1\nSHOT=SCREEN\nSHOTDELAY=12\nSHOTHIDE=1\n") == 0,
+        "Apply appends missing SHOT lines");
+    expect_true(oc_config_set_shot_defaults(NULL, 0U, &shot, merged, sizeof(merged)) == OC_CONFIG_OK &&
+        strcmp(merged, "SHOT=SCREEN\nSHOTDELAY=12\nSHOTHIDE=1\n") == 0,
+        "Apply on no text gives just the SHOT lines");
+    expect_true(oc_config_parse(&loaded, merged, strlen(merged), error, sizeof(error)) == OC_CONFIG_OK &&
+        loaded.shot.mode == OC_SHOT_MODE_SCREEN && loaded.shot.delay == 12U && loaded.shot.hide == 1,
+        "the merged lines load");
+    expect_true(oc_config_set_shot_defaults(foreign, strlen(foreign), &shot, merged, 20U) ==
+            OC_CONFIG_BUFFER_TOO_SMALL,
+        "Apply refuses a too small buffer");
+    shot.delay = 31U;
+    expect_true(oc_config_set_shot_defaults(foreign, strlen(foreign), &shot, merged,
+            sizeof(merged)) == OC_CONFIG_INVALID_VALUE,
+        "Apply refuses a delay beyond the limit");
+    expect_true(oc_config_set_shot_defaults(foreign, strlen(foreign), NULL, merged,
+            sizeof(merged)) == OC_CONFIG_INVALID_ARGUMENT,
+        "Apply needs options");
+}
+
+/* The terminal's scrollback and colours (1.0.19). */
+static void test_term_settings(void)
+{
+    static const char foreign[] =
+        "FORMAT=1\nACTIVE=1\nGATEWAY1.HOST=192.0.2.92\nZZFUTURE=keep me\n"
+        "; a comment\nTERMLINES=256\nSHOT=WINDOW\ntermcolours=dark\nTERMLINES=5000\n";
+    oc_app_config config;
+    oc_app_config loaded;
+    char text[OC_CONFIG_FILE_CAPACITY];
+    char merged[OC_CONFIG_FILE_CAPACITY];
+    char error[OC_CONFIG_ERROR_CAPACITY];
+    unsigned int i;
+    oc_config_defaults(&config);
+    expect_true(config.term_lines == 1000U && config.term_colours == 0U,
+        "terminal defaults: 1000 lines, Workbench colours");
+    expect_true(oc_config_term_lines_choice(0U) == 256U && oc_config_term_lines_choice(1U) == 1000U &&
+        oc_config_term_lines_choice(2U) == 5000U && oc_config_term_lines_choice(3U) == 10000U &&
+        oc_config_term_lines_choice(4U) == 1000U, "the four scrollback choices");
+    for (i = 0U; i < OC_CONFIG_TERM_LINE_CHOICES; i++)
+        expect_true(oc_config_term_lines_index(oc_config_term_lines_choice(i)) == (int)i, "choice index");
+    expect_true(oc_config_term_lines_index(300U) == -1 && oc_config_term_lines_index(0U) == -1,
+        "other line counts are no choice");
+    expect_true(strcmp(oc_config_term_colour_name(2U), "DARK") == 0 &&
+        strcmp(oc_config_term_colour_name(9U), "WORKBENCH") == 0, "colour names");
+    /* Round trip. */
+    strcpy(config.profiles[0].host, "192.0.2.92");
+    config.term_lines = 10000U;
+    config.term_colours = 1U;
+    expect_true(oc_config_write(&config, text, sizeof(text)) == OC_CONFIG_OK &&
+        strstr(text, "TERMLINES=10000\nTERMCOLOURS=LIGHT\n") != NULL, "terminal lines written");
+    expect_true(oc_config_parse(&loaded, text, strlen(text), error, sizeof(error)) == OC_CONFIG_OK &&
+        loaded.term_lines == 10000U && loaded.term_colours == 1U, "terminal lines round-trip");
+    /* Lenient: a bad value keeps the default and costs nothing else. */
+    strcpy(merged, text);
+    strcat(merged, "TERMLINES=777\nTERMCOLOURS=purple\n");
+    expect_true(oc_config_parse(&loaded, merged, strlen(merged), error, sizeof(error)) == OC_CONFIG_OK &&
+        loaded.term_lines == 10000U && loaded.term_colours == 1U && loaded.profile_count == 1U,
+        "bad terminal values are ignored");
+    expect_true(oc_config_parse(&loaded, "FORMAT=1\nTERMLINES=-5\nTERMCOLOURS=\n", strlen("FORMAT=1\nTERMLINES=-5\nTERMCOLOURS=\n"), error,
+            sizeof(error)) == OC_CONFIG_OK && loaded.term_lines == 1000U && loaded.term_colours == 0U,
+        "bad terminal values keep the defaults");
+    expect_true(oc_config_parse(&loaded, "FORMAT=1\nTERMCOLOURS=dArK\n", strlen("FORMAT=1\nTERMCOLOURS=dArK\n"), error, sizeof(error)) == OC_CONFIG_OK &&
+        loaded.term_colours == 2U, "colour values in any case");
+    config.term_lines = 12U;
+    config.term_colours = 7U;
+    expect_true(oc_config_write(&config, text, sizeof(text)) == OC_CONFIG_OK &&
+        strstr(text, "TERMLINES=1000\nTERMCOLOURS=WORKBENCH\n") != NULL, "invalid values written as defaults");
+    /* The terminal lines are saved whole (oc_config_write); a Screenshot
+     * Apply leaves every terminal line byte for byte, so they still load. */
+    {
+        oc_shot_options shot;
+        oc_shot_options_defaults(&shot);
+        shot.mode = OC_SHOT_MODE_SCREEN;
+        shot.delay = 2U;
+        shot.hide = 1;
+        expect_true(oc_config_set_shot_defaults(foreign, strlen(foreign), &shot, merged, sizeof(merged)) ==
+                OC_CONFIG_OK &&
+            strcmp(merged,
+                "FORMAT=1\nACTIVE=1\nGATEWAY1.HOST=192.0.2.92\nZZFUTURE=keep me\n"
+                "; a comment\nTERMLINES=256\nSHOT=SCREEN\ntermcolours=dark\nTERMLINES=5000\n"
+                "SHOTDELAY=2\nSHOTHIDE=1\n") == 0 &&
+            oc_config_parse(&loaded, merged, strlen(merged), error, sizeof(error)) == OC_CONFIG_OK &&
+            loaded.term_lines == 5000U && loaded.shot.mode == OC_SHOT_MODE_SCREEN,
+            "a screenshot Apply keeps every terminal line byte for byte");
+    }
+}
+
+/*
+ * Quitting with a moved window (1.0.20): only WINDOW= changes in each
+ * file, so what "Use" chose for the terminal (ENV:) never reaches the
+ * saved settings (ENVARC:), and the saved ones are not overwritten.
+ */
+static void test_window_box(void)
+{
+    static const char env[] =
+        "FORMAT=1\nACTIVE=1\nGATEWAY1.HOST=192.0.2.92\nWINDOW=10,20,300,200\nZZFUTURE=keep me\n"
+        "TERMLINES=256\nTERMCOLOURS=DARK\n";
+    static const char envarc[] =
+        "FORMAT=1\nACTIVE=1\nGATEWAY1.HOST=192.0.2.92\nTERMLINES=10000\nTERMCOLOURS=WORKBENCH\n";
+    oc_app_config config;
+    oc_app_config loaded;
+    char merged[OC_CONFIG_FILE_CAPACITY];
+    char error[OC_CONFIG_ERROR_CAPACITY];
+    oc_config_defaults(&config);
+    config.win_left = -4L;
+    config.win_top = 30L;
+    config.win_width = 640UL;
+    config.win_height = 220UL;
+    /* The session's own text: its terminal choice stays, the box is replaced. */
+    expect_true(oc_config_set_window_box(env, strlen(env), &config, merged, sizeof(merged)) == OC_CONFIG_OK &&
+        strcmp(merged,
+            "FORMAT=1\nACTIVE=1\nGATEWAY1.HOST=192.0.2.92\nWINDOW=-4,30,640,220\nZZFUTURE=keep me\n"
+            "TERMLINES=256\nTERMCOLOURS=DARK\n") == 0,
+        "quit: ENV: keeps its terminal lines, only WINDOW= replaced");
+    expect_true(oc_config_parse(&loaded, merged, strlen(merged), error, sizeof(error)) == OC_CONFIG_OK &&
+        loaded.win_left == -4L && loaded.win_width == 640UL && loaded.term_lines == 256U &&
+        loaded.term_colours == 2U, "quit: the merged ENV: text loads");
+    /* The saved text keeps the saved choice even though the session used
+     * another one; the box is appended. */
+    config.term_lines = 256U;
+    config.term_colours = 2U;
+    expect_true(oc_config_set_window_box(envarc, strlen(envarc), &config, merged, sizeof(merged)) ==
+            OC_CONFIG_OK &&
+        strcmp(merged,
+            "FORMAT=1\nACTIVE=1\nGATEWAY1.HOST=192.0.2.92\nTERMLINES=10000\nTERMCOLOURS=WORKBENCH\n"
+            "WINDOW=-4,30,640,220\n") == 0,
+        "quit: ENVARC: keeps the saved terminal lines, a Use is not promoted");
+    expect_true(oc_config_set_window_box(NULL, 0U, &config, merged, sizeof(merged)) == OC_CONFIG_OK &&
+        strcmp(merged, "WINDOW=-4,30,640,220\n") == 0, "window box on no text");
+    config.win_width = 0UL;
+    expect_true(oc_config_set_window_box(env, strlen(env), &config, merged, sizeof(merged)) ==
+            OC_CONFIG_INVALID_VALUE, "no box, nothing to write");
+    config.win_width = 640UL;
+    expect_true(oc_config_set_window_box(env, strlen(env), &config, merged, 40U) ==
+            OC_CONFIG_BUFFER_TOO_SMALL &&
+        oc_config_set_window_box(env, strlen(env), NULL, merged, sizeof(merged)) ==
+            OC_CONFIG_INVALID_ARGUMENT &&
+        oc_config_set_window_box(env, strlen(env), &config, NULL, 10U) == OC_CONFIG_INVALID_ARGUMENT,
+        "window box refuses bad input");
+}
+
 int main(void)
 {
+    test_window_box();
+    test_term_settings();
     test_defaults_and_validation();
     test_screen_settings();
+    test_shot_settings();
+    test_shot_hotkeys();
     test_round_trip();
     test_parse_tolerance();
+    test_option_lines_keep_gateways();
+    test_partial_save_duplicates();
     test_profiles_and_ids();
+    test_profile_file_slots();
     test_prefs_lines();
+    test_node_prefs_update();
     test_write_bounds();
     test_device_name();
     test_device_name_follow();

@@ -25,11 +25,23 @@
  *   HELD       never written, but sending failed OC_CHAT_OUTBOX_UNSENT_ATTEMPTS
  *              times (Gateway unreachable); the next explicit action retries.
  *
- * A chat dispatches its next QUEUED message only when none of its messages
- * is SENDING, WAITING, UNCERTAIN, or HELD. An UNCERTAIN run therefore holds
- * the chat's queue until it resolves or the user decides explicitly
- * (oc_chat_outbox_release: the window sends chat.abort for that run and
- * forgets it). Chats never block each other.
+ * Since #122 (after 1.0.23) a chat dispatches its next QUEUED message as
+ * soon as none of its messages is SENDING and no older message of it is
+ * still unwritten (QUEUED, or HELD without maybe_written), like the
+ * WebChat: a running reply (WAITING) or an unclear earlier message
+ * (UNCERTAIN) no longer holds the next message back; when the Gateway runs
+ * it is its own business. Messages are still written one at a time and in
+ * order. An UNCERTAIN message is never resent; it leaves only when it
+ * resolves or the user decides explicitly (oc_chat_outbox_release: the
+ * window sends chat.abort for that run and forgets it). Chats never block
+ * each other.
+ *
+ * A message restored after a restart (src/oc_chat_unsent.c) is HELD with
+ * `restored` set and waits for the user's explicit Senden; an automatic
+ * retry (after a reconnect) never sends it. One that may already have been
+ * written before the restart (`maybe_written`) is never sent again at all:
+ * the user can take it into the input (and send it as a new message) or
+ * leave it; it does not hold the chat's later messages back.
  *
  * oc_chat_run_table (worker side) lists the runs the worker wrote, so it can
  * route their events (from any chat, during any command or while idle) to
@@ -125,6 +137,15 @@ typedef struct oc_chat_outbox_entry {
     /* Abbrechen was requested for this run (1); the window sets 2 once its
      * chat.abort is posted. */
     int abort_requested;
+    /* The picture sent with the text (an oc_chat_attach id; 0 = none). It
+     * is needed only until the message was written. */
+    unsigned long attachment;
+    /* HELD only: restored after a restart (#122); never sent without the
+     * user's explicit Senden of that chat. */
+    int restored;
+    /* HELD only: it may have been written before the restart (no receipt
+     * arrived). Never sent again, never holds the chat's queue. */
+    int maybe_written;
 } oc_chat_outbox_entry;
 
 typedef struct oc_chat_outbox {
@@ -143,9 +164,37 @@ oc_chat_outbox_result oc_chat_outbox_enqueue(
     unsigned int *index);
 
 /*
- * The message to send next: the oldest QUEUED one whose chat has nothing in
- * flight (SENDING, WAITING, UNCERTAIN, HELD) and is not behind an older
- * message of the same chat. Returns 1 and the slot, else 0.
+ * The same with a picture (an oc_chat_attach id). The text may then be
+ * empty: a picture alone is a message. attachment 0 is
+ * oc_chat_outbox_enqueue.
+ */
+oc_chat_outbox_result oc_chat_outbox_enqueue_with(
+    oc_chat_outbox *box,
+    const char *session_key,
+    const char *text,
+    unsigned long attachment,
+    unsigned long now,
+    unsigned int *index);
+
+/*
+ * A message restored after a restart (#122): HELD, `restored`, with its
+ * pictures' group (0 = none) and whether it may have been written. The
+ * bounds of oc_chat_outbox_enqueue_with apply.
+ */
+oc_chat_outbox_result oc_chat_outbox_restore(
+    oc_chat_outbox *box,
+    const char *session_key,
+    const char *text,
+    unsigned long attachment,
+    int maybe_written,
+    unsigned long now,
+    unsigned int *index);
+
+/*
+ * The message to send next: the oldest QUEUED one whose chat has no
+ * message SENDING and no older unwritten message (QUEUED, or HELD without
+ * maybe_written). A WAITING or UNCERTAIN message of the chat does not hold
+ * it back (#122). Returns 1 and the slot, else 0.
  */
 int oc_chat_outbox_next(const oc_chat_outbox *box, unsigned int *index);
 
@@ -183,17 +232,22 @@ unsigned int oc_chat_outbox_tick(oc_chat_outbox *box, unsigned long now);
 unsigned int oc_chat_outbox_link_lost(oc_chat_outbox *box, unsigned long now);
 
 /*
- * The in-flight message of a chat (SENDING, WAITING, UNCERTAIN, or HELD);
- * 1 and its slot, else 0. Abbrechen acts on exactly this one.
+ * Whether a chat has a message in flight (SENDING, WAITING, UNCERTAIN, or
+ * HELD); 1 and the oldest one's slot, else 0. Since #122 a chat may have
+ * several; Abbrechen chooses with oc_chat_outbox_oldest.
  */
 int oc_chat_outbox_active(const oc_chat_outbox *box, const char *session_key, unsigned int *index);
+
+/* The chat's oldest message in `state`; 1 and its slot, else 0. */
+int oc_chat_outbox_oldest(const oc_chat_outbox *box, const char *session_key,
+    oc_chat_outbox_state state, unsigned int *index);
 
 /* Abbrechen pressed for this run: remembered, nothing else changes. */
 void oc_chat_outbox_abort_requested(oc_chat_outbox *box, unsigned int index);
 
 /*
- * Explicit user decision for the chat's UNCERTAIN message (Abbrechen): it
- * leaves the outbox and run_out receives its run id, so the caller sends
+ * Explicit user decision for the chat's oldest UNCERTAIN message
+ * (Abbrechen): it leaves the outbox and run_out receives its run id, so the caller sends
  * chat.abort for it and stops tracking it. It is never resent; the chat's
  * queue continues afterwards. Returns 1 when something was released.
  */
@@ -203,12 +257,22 @@ int oc_chat_outbox_release(
     char *run_out,
     size_t run_capacity);
 
-/* HELD messages (never written) of a chat, or of every chat when
- * session_key is NULL, are queued again; returns how many. */
+/*
+ * HELD messages (never written) of a chat are queued again: the user's
+ * explicit Senden, restored ones included. session_key NULL is the
+ * automatic retry of every chat after a reconnect: restored messages keep
+ * waiting for the user. A maybe_written message is never queued again.
+ * Returns how many.
+ */
 unsigned int oc_chat_outbox_retry_held(oc_chat_outbox *box, const char *session_key);
 
-/* Removes a never-written (QUEUED or HELD) message; 1 when removed. */
+/* Removes a QUEUED or HELD message (never written, or restored as maybe
+ * written: the user took it); 1 when removed. */
 int oc_chat_outbox_discard(oc_chat_outbox *box, unsigned int index);
+
+/* 1 when every message is QUEUED or HELD: none is on the Gateway's side,
+ * so all of them may be parked (oc_chat_unsent_park) for a profile switch. */
+int oc_chat_outbox_parkable(const oc_chat_outbox *box);
 
 /* Messages of a chat in FIFO order (slots into indexes); returns the count. */
 unsigned int oc_chat_outbox_list(

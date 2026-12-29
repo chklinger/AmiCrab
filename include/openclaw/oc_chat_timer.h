@@ -7,7 +7,10 @@
  * draw (oc_live_reply.h), the outbox's reply-timeout poll, the automatic
  * reconnect after a start without a connection, the Einstellungen
  * connection test's time limit, and the sidebar activity/title checks.
- * An armed request is never re-armed; a shorter wish cancels it first.
+ * The request fires at the earliest time any duty wished (1.0.20, #28): a
+ * wish that ends sooner than the pending request replaces it, a later one
+ * leaves it. Every duty runs again at each wakeup and wishes again what it
+ * still needs, so firing early only costs one look, and no wish is lost.
  *
  * oc_chat_timer_amiga owns the request; the window decides what to arm.
  * Times are DOS ticks (1/50 s). tests/test_chat_live.c pins the rules.
@@ -25,6 +28,12 @@
  * 10 s, then doubling up to a minute. */
 #define OC_CHAT_TIMER_RECONNECT_FIRST_TICKS (10UL * 50UL)
 #define OC_CHAT_TIMER_RECONNECT_MAX_TICKS (60UL * 50UL)
+
+/* A request pending until tick due: a wish at now for ticks must replace
+ * it (1) because it ends sooner, or not (0). The clock may wrap. */
+int oc_chat_timer_sooner(unsigned long due, unsigned long now, unsigned long ticks);
+/* Ticks left from now until tick at; 0 when at is 0 (none) or has come. */
+unsigned long oc_chat_timer_left(unsigned long at, unsigned long now);
 
 /* timer.device TR_ADDREQUEST time of a delay in ticks. */
 void oc_chat_timer_split(unsigned long ticks, unsigned long *seconds, unsigned long *micros);

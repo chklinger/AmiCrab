@@ -113,6 +113,31 @@ static int malformed_hellos(void)
         rejects("[{\"type\":\"hello-ok\"}]");
 }
 
+/* #52: a later login with a stored device token needs no deviceToken in
+   hello-ok, and a different one is rotated, not dropped. */
+static int hello_steps(void)
+{
+    const char *without = "{\"type\":\"res\",\"id\":\"1\",\"ok\":true,\"payload\":{\"type\":\"hello-ok\",\"auth\":{\"role\":\"node\",\"scopes\":[]}}}";
+    const char *with = "{\"type\":\"res\",\"id\":\"1\",\"ok\":true,\"payload\":{\"type\":\"hello-ok\",\"auth\":{\"role\":\"node\",\"scopes\":[],\"deviceToken\":\"dev-B\"}}}";
+    oc_node_hello_auth none;
+    oc_node_hello_auth issued;
+    if (oc_node_connect_parse_hello_auth(without, strlen(without), &none) != OC_OK ||
+        none.has_device_token) return 0;
+    if (oc_node_connect_parse_hello_auth(with, strlen(with), &issued) != OC_OK ||
+        !issued.has_device_token) return 0;
+    /* Bootstrap or pending: the device token is required. */
+    if (oc_node_connect_hello_step(0, "boot", &none) != OC_NODE_HELLO_REJECT ||
+        oc_node_connect_hello_step(0, "boot", &issued) != OC_NODE_HELLO_STORE ||
+        oc_node_connect_hello_step(0, NULL, &issued) != OC_NODE_HELLO_STORE) return 0;
+    /* Stored device token: absent or same keeps, a new one rotates. */
+    if (oc_node_connect_hello_step(1, "dev-A", &none) != OC_NODE_HELLO_KEEP ||
+        oc_node_connect_hello_step(1, "dev-B", &issued) != OC_NODE_HELLO_KEEP ||
+        oc_node_connect_hello_step(1, "dev-A", &issued) != OC_NODE_HELLO_ROTATE) return 0;
+    if (oc_node_connect_hello_step(1, NULL, &issued) != OC_NODE_HELLO_REJECT ||
+        oc_node_connect_hello_step(1, "dev-A", NULL) != OC_NODE_HELLO_REJECT) return 0;
+    return 1;
+}
+
 int main(void)
 {
     static const unsigned char seed[OC_IDENTITY_SEED_BYTES] = {
@@ -151,6 +176,7 @@ int main(void)
     hello = "{\"type\":\"res\",\"id\":\"1\",\"ok\":true,\"payload\":{\"type\":\"hello-ok\",\"auth\":{\"role\":\"operator\",\"scopes\":[],\"deviceToken\":\"wrong-role-token\"}}}";
     if (oc_node_connect_parse_hello_auth(hello, strlen(hello), &auth) != OC_INVALID_ARGUMENT) return 1;
     if (oc_node_connect_build_request(output, 32U, &identity, "nonce-1", "1234567890", "1", "1.0.0", "Workbench Amiga", OC_NODE_AUTH_DEVICE_TOKEN, "paired-token") != OC_BUFFER_TOO_SMALL) return 1;
+    if (!hello_steps()) return 1;
     printf("node connect, capability surface and token rotation parse: OK\n");
     return 0;
 }

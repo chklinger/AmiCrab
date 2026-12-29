@@ -155,6 +155,36 @@ static void test_gateway_state(void)
     expect_true(gateway.state == OC_GATEWAY_BACKOFF, "gap retires connection");
 }
 
+/* #56: a decoded U+0000 would end the C string early, so a nonce, id or
+ * event name with \u0000 would mean less than the Gateway sent (a nonce
+ * signed short, an id matched by its prefix). Such frames are refused. */
+static void test_decode_refuses_decoded_nul(void)
+{
+    static const char *const refused[] = {
+        "{\"type\":\"event\",\"event\":\"connect.challenge\",\"payload\":{\"nonce\":\"n\\u0000x\",\"ts\":1}}",
+        "{\"type\":\"event\",\"event\":\"connect.challenge\",\"payload\":{\"nonce\":\"n\",\"ts\":\"1\\u00002\"}}",
+        "{\"type\":\"event\",\"event\":\"connect.challenge\\u0000\",\"payload\":{\"nonce\":\"n\",\"ts\":1}}",
+        "{\"type\":\"event\\u0000\",\"event\":\"tick\"}",
+        "{\"type\":\"res\",\"id\":\"req-1\\u0000-forged\",\"ok\":true}"
+    };
+    static const char *const accepted[] = {
+        "{\"type\":\"event\",\"event\":\"connect.challenge\",\"payload\":{\"nonce\":\"n\\u0001x\",\"ts\":1}}",
+        "{\"type\":\"res\",\"id\":\"req-1\\u00e4\",\"ok\":true}"
+    };
+    oc_gateway_frame frame;
+    unsigned int i;
+    for (i = 0U; i < sizeof(refused) / sizeof(refused[0]); i++) {
+        char name[64];
+        strcpy(name, "#56 frame with decoded NUL refused (0)");
+        name[strlen(name) - 2U] = (char)('0' + i);
+        expect_true(oc_decode_gateway_frame(refused[i], strlen(refused[i]), &frame) == OC_INVALID_ARGUMENT, name);
+    }
+    expect_true(oc_decode_gateway_frame(accepted[0], strlen(accepted[0]), &frame) == OC_OK &&
+        strcmp(frame.nonce, "n\001x") == 0, "#56 other control escapes still decode");
+    expect_true(oc_decode_gateway_frame(accepted[1], strlen(accepted[1]), &frame) == OC_OK &&
+        strcmp(frame.id, "req-1\xC3\xA4") == 0 && frame.response_ok, "#56 non-ASCII escapes still decode");
+}
+
 int main(void)
 {
     test_json_escaping();
@@ -162,6 +192,7 @@ int main(void)
     test_connect_request();
     test_chat_send_request();
     test_gateway_state();
+    test_decode_refuses_decoded_nul();
     if (failures != 0) {
         fprintf(stderr, "%d test(s) failed\n", failures);
         return 1;

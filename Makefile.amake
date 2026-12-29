@@ -32,11 +32,25 @@ all: dirs
 	-UnSetEnv MAKEFLAGS
 	$(OCAMAKE) -e -f amake/app-c5.amk all
 	-UnSetEnv MAKEFLAGS
+	$(OCAMAKE) -e -f amake/app-c6.amk all
+	-UnSetEnv MAKEFLAGS
+	$(OCAMAKE) -e -f amake/app-c7.amk all
+	-UnSetEnv MAKEFLAGS
+	$(OCAMAKE) -e -f amake/app-c8.amk all
+	-UnSetEnv MAKEFLAGS
+	$(OCAMAKE) -e -f amake/app-c9.amk all
+	-UnSetEnv MAKEFLAGS
+	$(OCAMAKE) -e -f amake/app-c10.amk all
+	-UnSetEnv MAKEFLAGS
+	$(OCAMAKE) -e -f amake/app-l1.amk all
+	-UnSetEnv MAKEFLAGS
 	$(OCAMAKE) -e -f amake/app-link.amk all
 	-UnSetEnv MAKEFLAGS
 	$(OCAMAKE) -e -f amake/node-c1.amk all
 	-UnSetEnv MAKEFLAGS
 	$(OCAMAKE) -e -f amake/node-c2.amk all
+	-UnSetEnv MAKEFLAGS
+	$(OCAMAKE) -e -f amake/node-c3.amk all
 	-UnSetEnv MAKEFLAGS
 	$(OCAMAKE) -e -f amake/node-link.amk all
 	-UnSetEnv MAKEFLAGS
@@ -56,6 +70,18 @@ app: dirs
 	-UnSetEnv MAKEFLAGS
 	$(OCAMAKE) -e -f amake/app-c5.amk all
 	-UnSetEnv MAKEFLAGS
+	$(OCAMAKE) -e -f amake/app-c6.amk all
+	-UnSetEnv MAKEFLAGS
+	$(OCAMAKE) -e -f amake/app-c7.amk all
+	-UnSetEnv MAKEFLAGS
+	$(OCAMAKE) -e -f amake/app-c8.amk all
+	-UnSetEnv MAKEFLAGS
+	$(OCAMAKE) -e -f amake/app-c9.amk all
+	-UnSetEnv MAKEFLAGS
+	$(OCAMAKE) -e -f amake/app-c10.amk all
+	-UnSetEnv MAKEFLAGS
+	$(OCAMAKE) -e -f amake/app-l1.amk all
+	-UnSetEnv MAKEFLAGS
 	$(OCAMAKE) -e -f amake/app-link.amk all
 
 node: dirs
@@ -63,6 +89,8 @@ node: dirs
 	$(OCAMAKE) -e -f amake/node-c1.amk all
 	-UnSetEnv MAKEFLAGS
 	$(OCAMAKE) -e -f amake/node-c2.amk all
+	-UnSetEnv MAKEFLAGS
+	$(OCAMAKE) -e -f amake/node-c3.amk all
 	-UnSetEnv MAKEFLAGS
 	$(OCAMAKE) -e -f amake/node-link.amk all
 

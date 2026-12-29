@@ -54,6 +54,25 @@ oc_result oc_connect_auth_build_request_with_field(
     const char *auth_field,
     const char *auth_token)
 {
+    return oc_connect_auth_build_request_scoped(output, output_capacity, identity, nonce,
+        timestamp_ms, request_id, client_version, display_name, auth_field, auth_token,
+        OC_DEVICE_SCOPES_CSV, OC_DEVICE_SCOPES_JSON);
+}
+
+oc_result oc_connect_auth_build_request_scoped(
+    char *output,
+    size_t output_capacity,
+    const oc_identity *identity,
+    const char *nonce,
+    const char *timestamp_ms,
+    const char *request_id,
+    const char *client_version,
+    const char *display_name,
+    const char *auth_field,
+    const char *auth_token,
+    const char *scopes_csv,
+    const char *scopes_json)
+{
     char device_id[OC_IDENTITY_DEVICE_ID_CAPACITY];
     char public_key[OC_IDENTITY_PUBLIC_BASE64URL_CAPACITY];
     char signature_text[OC_IDENTITY_SIGNATURE_BASE64URL_CAPACITY];
@@ -66,7 +85,8 @@ oc_result oc_connect_auth_build_request_with_field(
     if (output == NULL || identity == NULL || nonce == NULL || nonce[0] == '\0' ||
         !oc_connect_auth_decimal_text(timestamp_ms) ||
         request_id == NULL || request_id[0] == '\0' || auth_field == NULL ||
-        client_version == NULL || client_version[0] == '\0' || auth_token == NULL) {
+        client_version == NULL || client_version[0] == '\0' || auth_token == NULL ||
+        scopes_csv == NULL || scopes_json == NULL) {
         return OC_INVALID_ARGUMENT;
     }
     if (oc_identity_device_id(identity, device_id, sizeof(device_id)) != OC_IDENTITY_OK ||
@@ -74,7 +94,7 @@ oc_result oc_connect_auth_build_request_with_field(
         return OC_INVALID_ARGUMENT;
     }
     payload_result = oc_build_device_auth_payload_v3(
-        payload, sizeof(payload), device_id, OC_DEVICE_SCOPES_CSV,
+        payload, sizeof(payload), device_id, scopes_csv,
         timestamp_ms, auth_token, nonce);
     if (payload_result != OC_OK) {
         oc_connect_auth_wipe(payload, sizeof(payload));
@@ -99,8 +119,8 @@ oc_result oc_connect_auth_build_request_with_field(
     request.signed_at_ms = timestamp_ms;
     request.nonce = nonce;
     request.display_name = display_name;
-    request_result = oc_build_connect_request_with_auth_field(
-        output, output_capacity, &request, auth_field);
+    request_result = oc_build_connect_request_scoped(
+        output, output_capacity, &request, auth_field, scopes_json);
     return request_result;
 }
 

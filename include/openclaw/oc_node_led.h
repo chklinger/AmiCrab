@@ -81,4 +81,12 @@ void oc_node_led_timeval(unsigned long ticks, unsigned long *seconds,
  * for an empty script or when the command does not fit. */
 int oc_node_led_command(const char *script, char *output, size_t capacity);
 
+/*
+ * B-W7 (1.0.20): 1 when the result bits of oc_node_led_update/_click
+ * (`said`: OC_NODE_LED_ANNOUNCE 1, OC_NODE_LED_EXPLAIN 2 in
+ * oc_node_led_amiga.h) put the LED's text on the status line. Never while
+ * a chat command runs (`busy`): the command's own status stays.
+ */
+int oc_node_led_tells(int said, int busy);
+
 #endif

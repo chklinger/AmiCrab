@@ -167,6 +167,26 @@ static void test_input(void)
     CHECK(s.done && s.result == -1);
     /* Only an interrupt is reported as one. */
     CHECK(!s.interrupted);
+
+    /* B-W10 #33: the own timer's deadline ends a menu that never got a
+     * tick (never activated): cancelled, not reported as an interrupt. */
+    oc_popup_start(&s);
+    CHECK(oc_popup_input(&s, OC_POPUP_DEADLINE, -1, 0, 0U) == 0);
+    CHECK(s.done && s.result == -1 && !s.interrupted);
+    /* An entry under the pointer is not taken by the deadline either. */
+    oc_popup_start(&s);
+    (void)oc_popup_input(&s, OC_POPUP_MOVE, 0, 0, 0U);
+    (void)oc_popup_input(&s, OC_POPUP_DEADLINE, 0, 0, 0U);
+    CHECK(s.done && s.result == -1 && s.hover == 0);
+    /* After a quick right click that kept the menu open, too. */
+    oc_popup_start(&s);
+    (void)oc_popup_input(&s, OC_POPUP_MENU_UP, -1, 0, 0U);
+    CHECK(!s.done);
+    (void)oc_popup_input(&s, OC_POPUP_DEADLINE, -1, 0, 0U);
+    CHECK(s.done && s.result == -1);
+    /* The deadline is the same 30 s as the tick limit (DOS ticks). */
+    CHECK(OC_POPUP_DEADLINE_TICKS == 30UL * 50UL);
+    CHECK(OC_POPUP_DEADLINE_TICKS / 50UL == OC_POPUP_TIMEOUT_TICKS / 10UL);
 }
 
 /* The worker's signal ends the menu at once; nothing chosen, nothing lost. */
@@ -233,6 +253,16 @@ static void test_interrupt(void)
     CHECK(wake.input && !wake.interrupt && wake.repost == 0UL);
     oc_popup_wake_split(&wake, 0UL, popup, worker);
     CHECK(!wake.input && !wake.interrupt && wake.repost == 0UL);
+    /* B-W10 #33: the deadline timer's bit belongs to the menu (it is
+     * passed with the pop-up's mask): never reposted to the caller, and a
+     * worker signal at the same moment still wins. */
+    {
+        const unsigned long deadline = 1UL << 21;
+        oc_popup_wake_split(&wake, deadline, popup | deadline, worker | ctrl_c);
+        CHECK(wake.input && !wake.interrupt && wake.repost == 0UL);
+        oc_popup_wake_split(&wake, deadline | worker, popup | deadline, worker | ctrl_c);
+        CHECK(wake.interrupt && wake.repost == worker);
+    }
 }
 
 /* Rows drawn by the hook: 4 rows, 10 pixels apart, from y 100, Top 0. */

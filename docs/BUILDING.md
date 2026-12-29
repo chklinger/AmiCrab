@@ -69,6 +69,13 @@ make amiga \
 | `amiga-package-binaries` | the same: everything the package stager needs |
 | `amiga-test` | m68k builds of the unit-test runners; each runs standalone on an Amiga (68020+, AmigaOS 3.x) and exits with RC 0 on success |
 
+Online-update test builds: compiled with `-DOC_UPDATE_TEST_BUILD`, the
+include path of an `oc_update_test_key.h` made by `node
+scripts/update-manifest.mjs keygen --out build/<dir>` and `header`, and
+`-DOC_APP_BUILD=<n>`, a program trusts only that disposable key (and
+never the release key). The internal QA rules build such pairs for the
+update proofs; the package stager refuses them.
+
 Compiler flags: `+aos68k -cpu=68020 -O2`. The programs therefore need a 68020
 or better. They are Amiga Hunk executables; `tests/check_version.sh` verifies
 that each embedded `$VER:` string matches `include/openclaw/oc_version.h`.
@@ -226,8 +233,12 @@ node scripts/gen-amake.mjs --build --vendor /path/to/vendor/monocypher
                                        # give byte-identical executables
 ```
 
-The `AmiCrab` link step (`amake/app-link.amk`) names every object of the
-chat program and is exactly at the generator's budget of 75 file names.
-`--check` fails as soon as another compilation unit joins the chat program;
-new chat-window rules therefore go into an existing module, or the link
-step has to be split in `scripts/gen-amake.mjs` first.
+A link rule names every object it depends on, and amake's limit applies
+to it too. When a program has more objects than the generator's budget of
+75 file names allows, the generator splits the check: `amake/<tag>-l<n>.amk`
+names the first objects and keeps a stamp file
+(`build/native/<tag>/link<n>.stamp`); an object newer than its stamp
+deletes the executable, so the link step, which names the remaining
+objects, links again. An unchanged tree still runs neither compiler nor
+linker. `AmiCrab` needs one such step since the screenshot modules joined
+it; `--check` fails when any generated file would exceed the budget.

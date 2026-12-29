@@ -169,6 +169,31 @@ done
 # the About/Info page share the one version definition.
 grep -Fq 'ENV:OpenClaw/Companion.prefs' include/openclaw/oc_config_amiga.h
 grep -Fq 'ENVARC:OpenClaw/Companion.prefs' include/openclaw/oc_config_amiga.h
+# 1.0.20 (B-W5, #11): every save goes through the oc_config_save
+# transaction (ENV: and ENVARC: snapshot, put back on failure), and a failed
+# put-back is shown and logged, never dropped: Settings, Screenshot options
+# and the window box on quit.
+grep -Fq 'saved = oc_config_save_full(&save_io, OC_CONFIG_AMIGA_ENV_PATH,' src/oc_config_amiga.c
+grep -Fq 'saved = oc_config_save_part(&save_io, OC_CONFIG_AMIGA_ENV_PATH,' src/oc_config_amiga.c
+grep -Fq 'save_io_set_env, save_io_remove_env' src/oc_config_amiga.c
+# #11: the save tells a missing file from one it cannot read; an ENV: in
+# an unknown state stops Use and Save before any write.
+grep -Fq 'read = read_file_strict_locked(path, output, capacity, length);' src/oc_config_amiga.c
+grep -Fq 'return error == ERROR_OBJECT_NOT_FOUND || error == ERROR_DIR_NOT_FOUND ? 0 : -1;' src/oc_config_amiga.c
+grep -Fq 'if (take_snapshot(io, env_path, &env_old) < 0) return OC_CONFIG_SAVE_INVALID;' src/oc_config_save.c
+grep -Fq 'written->rollback_failed = saved == OC_CONFIG_AMIGA_ROLLBACK_FAILED;' src/oc_app_settings_amiga.c
+grep -Fq 'write_failure = MSG_PREFS_ROLLBACK_FAILED;' src/openclaw_app.c
+grep -Fq 'if (saved == OC_CONFIG_AMIGA_ROLLBACK_FAILED) settings_rollback_failed(app, 1UL);' src/openclaw_app.c
+grep -Fq 'if (oc_config_amiga_save_window_box(&app->settings) == OC_CONFIG_AMIGA_ROLLBACK_FAILED)' src/openclaw_app.c
+grep -Fq 'set_status(app, oc_text(MSG_PREFS_ROLLBACK_FAILED));' src/openclaw_app.c
+if grep -En '\(void\)oc_config_amiga_save(_window_box|_shot_defaults)?\(' src/*.c; then
+    echo "a settings save result must not be dropped: ROLLBACK_FAILED is shown (B-W5)" >&2
+    exit 1
+fi
+if grep -En 'SetVar\(' src/oc_config_amiga.c | grep -v 'ENV_VAR_NAME'; then
+    echo "ENV: is set only through set_env, inside the save transaction (B-W5)" >&2
+    exit 1
+fi
 grep -Fq 'WINDOW_NewMenu, spec->menu->items' src/oc_chat_window_amiga.c
 grep -Fq 'oc_text(MSG_MENU_SETTINGS)' src/oc_chat_window_amiga.c
 grep -Fq 'oc_chat_window_amiga_menu_init(&app->menu);' src/openclaw_app.c
@@ -247,8 +272,23 @@ grep -Fq 'PREFS_GUIDE_NAME "AmiCrab.guide"' src/openclaw_prefs.c
 # (installed with the package as AmiCrab-Install.guide).
 test "$(ls docs/dist | LC_ALL=C sort | tr '\n' ' ')" = "AmiCrab-Install.guide Source.readme Workbench.readme "
 grep -aFxq '@database AmiCrab-Install.guide' docs/dist/AmiCrab-Install.guide
-# The changelog has an entry for the current version.
-grep -q "^## $VERSION_RE " CHANGELOG.md
+# The changelog has an entry for the current version, under its
+# Major.Minor (1.0.16: "## 1.0 ..." then "### 1.0.16 - ..."), and only
+# three-part versions (no fourth component for users).
+MAJOR_MINOR=$(printf '%s' "$VERSION" | sed 's/^\([0-9]*\.[0-9]*\)\..*$/\1/' | sed 's/\./\\./g')
+printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
+grep -q "^## $MAJOR_MINOR " CHANGELOG.md
+grep -q "^### $VERSION_RE " CHANGELOG.md
+FIRST_GROUP=$(grep -m1 '^## ' CHANGELOG.md)
+case "$FIRST_GROUP" in
+    "## $(printf '%s' "$VERSION" | sed 's/^\([0-9]*\.[0-9]*\)\..*$/\1/') "*) ;;
+    *) echo "the current Major.Minor must come first in CHANGELOG.md" >&2; exit 1 ;;
+esac
+FIRST_BUILD=$(grep -m1 '^### ' CHANGELOG.md)
+case "$FIRST_BUILD" in
+    "### $VERSION "*) ;;
+    *) echo "the current build must be the first entry in CHANGELOG.md" >&2; exit 1 ;;
+esac
 # Native LhA (68k) stores file names longer than 37 characters under a wrong
 # path; keep every name in the source tree at or below 37. Build output and
 # the Git repository's own metadata (.git: a directory, or a file in a
@@ -304,8 +344,19 @@ fi
 # line).
 grep -Fq 'IDCMP_INTUITICKS' src/oc_chat_window_amiga.c
 grep -Fq 'oc_tv_wanted_first(&app->scroll, total, visible)' src/openclaw_app.c
-# Reading the composer's cursor for the proof log is fine; setting one is not.
-if grep 'GA_TEXTEDITOR_Cursor[XY]' src/openclaw_app.c src/oc_chat_window_amiga.c | grep -vq 'GetAttr(GA_TEXTEDITOR_Cursor[XY], (Object \*)app->gadgets\[OC_GID_INPUT\]'; then
+# Reading the composer's cursor for the proof log is fine; setting one is not,
+# except repair_composer_view putting the composer's cursor back exactly
+# where it was (paragraph view[1], column view[0]) after its view repair.
+# The COMPOSERLOG= trace (0.9.34) reads the cursor from the composer's own
+# notifications through one table of tags, used only with FindTagItem.
+grep -Fq 'SetGadgetAttrs(input, app->window, NULL, GA_TEXTEDITOR_CursorY, view[1],' src/openclaw_app.c
+test "$(grep -c 'traced\[' src/openclaw_app.c)" = 2
+grep -Fq 'tag = FindTagItem(traced[i], tags);' src/openclaw_app.c
+if grep 'GA_TEXTEDITOR_Cursor[XY]' src/openclaw_app.c src/oc_chat_window_amiga.c |
+        grep -v 'GetAttr(GA_TEXTEDITOR_Cursor[XY], (Object \*)app->gadgets\[OC_GID_INPUT\]' |
+        grep -Fv 'SetGadgetAttrs(input, app->window, NULL, GA_TEXTEDITOR_CursorY, view[1],' |
+        grep -Fxv 'src/openclaw_app.c:            GA_TEXTEDITOR_CursorX, GA_TEXTEDITOR_CursorY, GA_TEXTEDITOR_Prop_First,' |
+        grep -Evq '^[^:]*: +GA_TEXTEDITOR_CursorX, view\[0\], TAG_END\);$'; then
     echo "the transcript cursor must not be moved to scroll" >&2
     exit 1
 fi
@@ -324,8 +375,12 @@ grep -Fq 'note_foreign_event' src/oc_chat_amiga.c
 # library's Ctrl-C exit stays disabled and file access is serialized.
 grep -Fq 'void _chkabort(void)' src/oc_chat_amiga.c
 grep -Fq 'oc_chat_amiga_files_init();' src/openclaw_app.c
-grep -Fq 'CHILD_MinHeight, (ULONG)box.composer_height' src/oc_chat_window_amiga.c
-grep -Fq 'CHILD_MaxHeight, (ULONG)box.composer_height' src/oc_chat_window_amiga.c
+# The composer keeps the established fixed height until its divider is
+# moved (0.9.36): the default is box.composer_height as min and max.
+grep -Fq 'split_metrics.composer_height = box.composer_height;' src/oc_chat_window_amiga.c
+grep -Fq 'CHILD_MinHeight, oc_chat_split_amiga_composer_min(splits)' src/oc_chat_window_amiga.c
+grep -Fq 'CHILD_MaxHeight, oc_chat_split_amiga_composer_max(splits)' src/oc_chat_window_amiga.c
+grep -Fq ': (ULONG)split->composer_height;' src/oc_chat_split_amiga.c
 if grep -q 'GID_INPUT_VSCROLL' src/openclaw_app.c include/openclaw/oc_chat_window.h src/oc_chat_window_amiga.c; then
     echo "composer must not have a separate scrollbar" >&2
     exit 1
@@ -372,7 +427,7 @@ grep -Fq 'PALETTE_NumColours' src/openclaw_prefs.c
 grep -Fq 'SetSoftStyle(rp, role_soft_style' src/oc_transcript_amiga.c
 grep -Fq 'ScrollRaster(rp, 0,' src/oc_transcript_amiga.c
 grep -Fq 'ReleasePen(t->pen_screen->ViewPort.ColorMap' src/oc_transcript_amiga.c
-grep -Fq 'oc_tl_update(&t->layout' src/oc_transcript_amiga.c
+grep -Fq 'oc_tl_update_at(&t->layout' src/oc_transcript_amiga.c
 grep -Fq 'SPACE_RenderHook, spec->transcript_hook' src/oc_chat_window_amiga.c
 grep -Fq 'spec.transcript_hook = oc_transcript_amiga_hook(&app->transcript);' src/openclaw_app.c
 # The session sidebar's rows and render hook live in oc_sidebar_amiga.c:
@@ -385,7 +440,7 @@ grep -Fq 'spec.sidebar_labels = oc_sidebar_amiga_labels(&app->sidebar);' src/ope
 grep -Fq 'oc_sidebar_amiga_attach(&app->sidebar, app->gadgets[OC_GID_TREE])' src/openclaw_app.c
 # The window builds the transcript text, coalesces live replies and reads
 # worker events through the host-tested rules, not inline copies of them.
-grep -Fq 'oc_ct_contents(&app->contents, &app->send.outbox' src/openclaw_app.c
+grep -Fq 'oc_ct_contents_with(&app->contents, &app->send.outbox,' src/openclaw_app.c
 grep -Fq 'oc_live_plan(&app->live' src/openclaw_app.c
 grep -Fq 'oc_ce_life_route(&app->life, event->kind, event->stage' src/openclaw_app.c
 grep -Fq 'return oc_ce_route_event(kind, stage, life->session_running, life->command_active,' src/oc_chat_events.c
@@ -413,7 +468,51 @@ grep -Fq 'oc_chat_retry_tick(&app->retry, now, oc_chat_retry_due(&app->retry, no
 grep -Fq 'delay = oc_chat_retry_failed(&app->retry, app_ticks());' src/openclaw_app.c
 grep -Fq 'oc_chat_test_limit_tick(&app->test_limit, app_ticks(),' src/openclaw_app.c
 grep -Fq 'if (!oc_chat_amiga_start(&app->worker, &app->turn)) return 0;' src/openclaw_app.c
-grep -Fq 'oc_chat_amiga_stop(&app->worker, app->worker_port);' src/openclaw_app.c
+# B-W1: every stop of the chat worker reports an overdue wait and takes
+# back a stale "please wait"; the terminal's stop reports through the same
+# callback. An overdue callback only shows the wait: no log, no file, no
+# file lock (the stuck worker may hold the lock).
+grep -Fq 'if (oc_chat_amiga_stop(&app->worker, app->worker_port, stop_overdue, app) != 0UL)' src/openclaw_app.c
+grep -Fq '(void)oc_chat_amiga_stop(&app->worker, app->worker_port, stop_overdue, app);' src/openclaw_app.c
+grep -Fq 'oc_term_amiga_free(app->term, stop_overdue, app);' src/openclaw_app.c
+if grep -En 'oc_chat_amiga_stop\(&app->worker, app->worker_port\);|oc_term_amiga_free\(app->term\);' src/openclaw_app.c; then
+    echo "every worker stop needs the overdue report (B-W1)" >&2
+    exit 1
+fi
+for overdue in 'src/openclaw_app.c:stop_overdue' 'src/oc_shot_amiga.c:shot_stop_overdue'; do
+    file=${overdue%%:*}
+    name=${overdue#*:}
+    body=$(sed -n "/^static void $name(/,/^}/p" "$file")
+    test -n "$body"
+    if printf '%s\n' "$body" | grep -En 'log_|_log\(|files_obtain|ObtainSemaphore|fopen|Open\(|Delay\('; then
+        echo "$name must not block: no log, file or lock in an overdue callback" >&2
+        exit 1
+    fi
+done
+if grep -n 'term_stop_overdue' src/oc_term_amiga.c; then
+    echo "the terminal's overdue wait is reported by the caller, not logged" >&2
+    exit 1
+fi
+# F-H3: no keepalive PING over the blocking send; PING, PONG and CLOSE are
+# bounded by a deadline on the clock, not by a count of predicate calls.
+if grep -n 'ws_send(&rt->ws, OC_WS_OPCODE_PING' src/oc_term_amiga.c; then
+    echo "terminal keepalive PINGs go through oc_term_ws_ping (bounded, F-H3)" >&2
+    exit 1
+fi
+test "$(grep -c 'oc_term_ws_ping(&rt->ws,' src/oc_term_amiga.c)" -eq 2
+grep -Fq 'if (oc_amiga_socket_clock_ms() - ws->control_started >= ws->control_limit_ms) return 1;' src/oc_ws_amiga.c
+if grep -n 'control_polls\|SEND_POLLS' src/oc_ws_amiga.c include/openclaw/oc_ws_amiga.h; then
+    echo "control frames are bounded by time, not by predicate calls" >&2
+    exit 1
+fi
+if grep -En 'send_raw\(ws, [a-z_]+, NULL, NULL\)' src/oc_ws_amiga.c; then
+    echo "control frames never use the blocking send (F-H3)" >&2
+    exit 1
+fi
+for renamed in 'oc_socket_media_amiga.h:oc_media' 'oc_socket_update_amiga.h:oc_upd' 'oc_ws_term_amiga.h:oc_term'; do
+    grep -Fq "#define oc_amiga_socket_clock_ms ${renamed#*:}_socket_clock_ms" "include/openclaw/${renamed%%:*}"
+done
+grep -Fq '#define oc_amiga_ws_ping oc_term_ws_ping' include/openclaw/oc_ws_term_amiga.h
 if grep -Eq 'app->(session_running|command_active|session_failed|link_state|reconnect_|auto_reconnect|refresh_after_send|refreshing_after_send|jobs_started|test_deadline|test_timed_out)|Forbid\(\)|oc_amiga_worker_start\(' src/openclaw_app.c; then
     echo "the worker's life belongs to oc_ce_life, oc_chat_retry, oc_chat_test_limit and oc_chat_amiga" >&2
     exit 1
@@ -456,6 +555,39 @@ if grep -Eq 'IFFParseBase|AllocIFF|OpenClipboard' src/openclaw_app.c; then
     echo "the clipboard belongs to oc_chat_window_amiga.c" >&2
     exit 1
 fi
+# #50: system.run's shell gets its stack explicitly, and its script comes
+# from oc_ni_run_script (with the Stack line), not from hand-written FPuts.
+grep -Fq 'tags[3].ti_Tag = NP_StackSize;' src/oc_node_platform_amiga.c
+grep -Fq 'tags[3].ti_Data = OC_NI_RUN_STACK_BYTES;' src/oc_node_platform_amiga.c
+grep -Fq 'oc_ni_run_script(script_text, sizeof(script_text), command_line, rc_path)' src/oc_node_platform_amiga.c
+if grep -Fn 'FailAt 2147483647\n") != 0L' src/oc_node_platform_amiga.c; then
+    echo "the system.run script is built by oc_ni_run_script (#50)" >&2
+    exit 1
+fi
+# #51: the run's cwd is entered around SystemTagList and left again.
+grep -Fq 'if (dir != 0) caller_dir = CurrentDir(dir);' src/oc_node_platform_amiga.c
+grep -Fq '(void)CurrentDir(caller_dir);' src/oc_node_platform_amiga.c
+# ... and the shell, which starts in that cwd, finds Execute by its path.
+grep -Fq 'oc_buffer_append_text(&buffer, "C:Execute ");' src/oc_node_platform_amiga.c
+if grep -Fn 'oc_buffer_append_text(&buffer, "Execute ");' src/oc_node_platform_amiga.c; then
+    echo "system.run starts C:Execute by its path: the shell runs in the request's cwd (#51)" >&2
+    exit 1
+fi
+# ... and with a cwd only while the script's helpers are resident and the
+# program is absolute, checked before any file is made.
+grep -Fq 'if (!oc_ni_run_line_cwd_ok(command_line)) return ERROR_BAD_TEMPLATE;' src/oc_node_platform_amiga.c
+grep -Fq 'if (!amiga_run_helpers_resident()) return ERROR_OBJECT_NOT_FOUND;' src/oc_node_platform_amiga.c
+grep -Fq 'name = oc_ni_run_script_helper(i)) != NULL' src/oc_node_platform_amiga.c
+grep -Fq 'segment->seg_UC < CMD_INTERNAL' src/oc_node_platform_amiga.c
+# #47: the dispatcher's clock is the E-clock (DateStamp only as a fallback
+# through oc_ni_clock_coarse), also for a late answer (screen.snapshot).
+test "$(grep -c 'oc_ni_dispatcher_set_now(&runtime->dispatcher, dispatcher_now(runtime));' src/oc_node_session_amiga.c)" -eq 2
+if grep -Fn 'oc_ni_dispatcher_set_now(&runtime->dispatcher, now_ms());' src/oc_node_session_amiga.c; then
+    echo "the dispatcher clock is monotonic (ReadEClock via dispatcher_now), not DateStamp (#47)" >&2
+    exit 1
+fi
+grep -Fq 'frequency = ReadEClock(&value);' src/oc_node_session_amiga.c
+grep -Fq 'return oc_ni_clock_eclock(&runtime->clock,' src/oc_node_session_amiga.c
 if test -n "${PACKAGE_BASENAME:-}"; then
     test "$PACKAGE_BASENAME" = "AmiCrab-$VERSION-Workbench"
 fi

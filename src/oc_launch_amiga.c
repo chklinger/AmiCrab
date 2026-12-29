@@ -36,6 +36,11 @@ static int valid_arguments(const char *arguments)
 
 oc_launch_result oc_launch_detached(const oc_launch_spec *spec)
 {
+    return oc_launch_detached_child(spec, NULL);
+}
+
+oc_launch_result oc_launch_detached_child(const oc_launch_spec *spec, oc_launch_child *out)
+{
     struct TagItem tags[19];
     char arguments[OC_LAUNCH_ARGUMENTS_MAX + 2U];
     BPTR seglist;
@@ -46,6 +51,10 @@ oc_launch_result oc_launch_detached(const oc_launch_spec *spec)
     BPTR output;
     struct Process *child;
     size_t length;
+    if (out != NULL) {
+        out->process = NULL;
+        out->seglist = 0UL;
+    }
     if (spec == NULL || spec->program == NULL || spec->program[0] == '\0' ||
         spec->process_name == NULL || spec->process_name[0] == '\0' ||
         spec->arguments == NULL || !valid_arguments(spec->arguments))
@@ -110,6 +119,10 @@ oc_launch_result oc_launch_detached(const oc_launch_spec *spec)
         Close(input);
         Close(output);
         return OC_LAUNCH_SPAWN_FAILED;
+    }
+    if (out != NULL) {
+        out->process = (void *)child;
+        out->seglist = (unsigned long)seglist;
     }
     return OC_LAUNCH_OK;
 }

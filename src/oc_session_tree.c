@@ -618,11 +618,18 @@ void oc_session_roster_reset(oc_session_roster *roster)
     roster->more = 0;
     roster->next = 0UL;
     roster->total = 0UL;
+    roster->dropped = 0;
 }
 
 int oc_session_roster_can_load_more(const oc_session_roster *roster)
 {
     return roster != NULL && roster->more && roster->count < OC_SESSION_TREE_MAX_SESSIONS;
+}
+
+int oc_session_roster_full(const oc_session_roster *roster)
+{
+    return roster != NULL && roster->count >= OC_SESSION_TREE_MAX_SESSIONS &&
+        (roster->more || roster->dropped);
 }
 
 int oc_session_roster_remove(oc_session_roster *roster, const char *key)
@@ -654,6 +661,7 @@ void oc_session_roster_merge(
     unsigned int kept;
     unsigned int extra_start;
     unsigned int extra_count;
+    unsigned int dropped;
     if (roster == NULL || (page == NULL && count != 0U)) return;
     if (count > OC_SESSION_TREE_MAX_SESSIONS) count = OC_SESSION_TREE_MAX_SESSIONS;
     if (later_page) {
@@ -666,6 +674,18 @@ void oc_session_roster_merge(
             roster->next = facts->next_offset;
             if (facts->total != 0UL) roster->total = facts->total;
         }
+        if (i < count) {
+            /* #123: the list filled up within this page; its remaining
+             * rows are still on the Gateway and are read again from there
+             * once room exists. */
+            unsigned long rest;
+            rest = (unsigned long)(count - i);
+            roster->dropped = 1;
+            roster->more = 1;
+            if (facts != NULL && facts->has_more && roster->next > rest) roster->next -= rest;
+            else if (facts != NULL && !facts->has_more && facts->total > rest)
+                roster->next = facts->total - rest;
+        }
         return;
     }
     /* Once later pages were loaded, every earlier row not in the new first
@@ -677,18 +697,26 @@ void oc_session_roster_merge(
     if (extra_count != 0U && extra_start != 0U)
         memmove(&roster->entries[0], &roster->entries[extra_start],
             (size_t)extra_count * sizeof(roster->entries[0]));
-    if (extra_count + count > OC_SESSION_TREE_MAX_SESSIONS)
+    /* Kept rows the new first page lists again are its rows now; drop
+     * them before anything is cut, so only rows that really do not fit go. */
+    kept = 0U;
+    for (i = 0U; i < extra_count; i++) {
+        if (roster_has_key(page, count, roster->entries[i].key)) continue;
+        if (kept != i) roster->entries[kept] = roster->entries[i];
+        kept++;
+    }
+    extra_count = kept;
+    dropped = 0U;
+    if (extra_count + count > OC_SESSION_TREE_MAX_SESSIONS) {
+        /* #123: the oldest kept rows no longer fit. */
+        dropped = extra_count + count - OC_SESSION_TREE_MAX_SESSIONS;
         extra_count = OC_SESSION_TREE_MAX_SESSIONS - count;
+    }
     if (extra_count != 0U)
         memmove(&roster->entries[count], &roster->entries[0],
             (size_t)extra_count * sizeof(roster->entries[0]));
     if (count != 0U) memcpy(&roster->entries[0], page, (size_t)count * sizeof(page[0]));
-    kept = count;
-    for (i = 0U; i < extra_count; i++) {
-        if (roster_has_key(roster->entries, kept, roster->entries[count + i].key)) continue;
-        if (kept != count + i) roster->entries[kept] = roster->entries[count + i];
-        kept++;
-    }
+    kept = count + extra_count;
     roster->count = kept;
     roster->extra = count;
     if (facts != NULL) {
@@ -699,5 +727,15 @@ void oc_session_roster_merge(
             roster->next = facts->next_offset;
         }
         if (facts->total != 0UL) roster->total = facts->total;
+    }
+    if (dropped != 0U) {
+        /* Rows were cut at the end: they exist on the Gateway, so the list
+         * is not complete. A later page restarts before them (duplicates
+         * are skipped) once room exists again (e.g. after an archive). */
+        roster->dropped = 1;
+        roster->more = 1;
+        if (roster->next > (unsigned long)dropped) roster->next -= (unsigned long)dropped;
+        else roster->next = 0UL;
+        if (roster->next < (unsigned long)count) roster->next = (unsigned long)count;
     }
 }

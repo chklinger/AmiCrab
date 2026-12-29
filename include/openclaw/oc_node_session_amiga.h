@@ -5,6 +5,7 @@
 #include "openclaw/oc_identity.h"
 #include "openclaw/oc_node_invoke.h"
 #include "openclaw/oc_node_platform_amiga.h"
+#include "openclaw/oc_pairing.h"
 #include "openclaw/oc_random.h"
 #include "openclaw/oc_tls.h"
 #include "openclaw/oc_worker_amiga.h"
@@ -34,6 +35,8 @@ typedef struct oc_node_session_runtime {
     oc_amiga_ws ws;
     /* Lives across sessions so idempotency records survive a reconnect. */
     oc_ni_dispatcher dispatcher;
+    /* The dispatcher's monotonic clock (#47), also across sessions. */
+    oc_ni_clock clock;
     oc_node_platform_amiga native;
 } oc_node_session_runtime;
 
@@ -66,6 +69,17 @@ typedef struct oc_node_session_config {
      * Nonzero ends the session normally (close 1000) as
      * OC_NODE_SESSION_RELOGIN so the caller logs in again at once. */
     int (*relogin_wanted)(void *user, unsigned long quiet_ms);
+    /* Optional (#4/#5, oc_pairing.h): the start's choice. Every session
+     * refreshes it before logging in (a token forgotten or replaced
+     * meanwhile is never sent again; the record or a new token is used
+     * instead). A pending token is logged in with from memory; once the
+     * Gateway issued a device token, oc_pairing_finish installs the record
+     * - only if the token is still the one pending and the record
+     * unchanged - and paired is called (consume_failed: the spent token
+     * stayed in the file). A login that fails or is stale changes nothing
+     * on disk. NULL: the stored record only. */
+    oc_pairing *pairing;
+    void (*paired)(void *user, int consume_failed);
     void *hook_user;
 } oc_node_session_config;
 
@@ -77,7 +91,11 @@ typedef enum oc_node_session_end {
     OC_NODE_SESSION_COMPLETED = 4,
     OC_NODE_SESSION_CREDENTIALS_FAILED = 5,
     /* relogin_wanted asked for a fresh login while idle (0.9.13). */
-    OC_NODE_SESSION_RELOGIN = 6
+    OC_NODE_SESSION_RELOGIN = 6,
+    /* The start token was forgotten or replaced while the login waited, or
+     * the token lock was busy: nothing written; the next session chooses
+     * anew (#4/#5). */
+    OC_NODE_SESSION_PAIRING_CHANGED = 7
 } oc_node_session_end;
 
 typedef struct oc_node_session_stats {

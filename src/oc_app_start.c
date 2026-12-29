@@ -28,11 +28,19 @@ oc_app_menu_action oc_app_menu_pick(unsigned int menu, unsigned int item)
 {
     if (menu == 0U) {
         if (item == 0U) return OC_APP_MENU_SETTINGS;
-        if (item == 1U) return OC_APP_MENU_ABOUT;
-        if (item == 3U) return OC_APP_MENU_QUIT;
+        if (item == 1U) return OC_APP_MENU_SHOT_OPTIONS;
+        /* 1.0.17: the Gateway terminal after the Screenshot options. */
+        if (item == 2U) return OC_APP_MENU_TERMINAL;
+        /* 0.9.38: the two update items before About; Quit stays last. */
+        if (item == 3U) return OC_APP_MENU_UPDATE_CHECK;
+        if (item == 4U) return OC_APP_MENU_UPDATE_OPTIONS;
+        if (item == 5U) return OC_APP_MENU_ABOUT;
+        if (item == 7U) return OC_APP_MENU_QUIT;
     } else if (menu == 1U) {
         if (item == 0U) return OC_APP_MENU_COPY;
         if (item == 1U) return OC_APP_MENU_PASTE;
+        /* #122: after Paste. */
+        if (item == 2U) return OC_APP_MENU_UNSENT_TO_INPUT;
     }
     return OC_APP_MENU_NONE;
 }

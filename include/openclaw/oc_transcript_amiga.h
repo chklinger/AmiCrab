@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 
+#include <exec/tasks.h>
 #include <exec/types.h>
 #include <graphics/text.h>
 #include <intuition/intuition.h>
@@ -21,6 +22,17 @@
  * selection, so all three use the same geometry and font. The rules come
  * from oc_transcript_view.h.
  *
+ * A figure line (oc_transcript_figure.h) shows its label and then its
+ * picture's rows; the picture comes from the figure callback, one row of
+ * lines at a time, so scrolling, partial repaints and the render hook
+ * draw it exactly like text rows.
+ *
+ * A code line (oc_transcript_code.h, 0.9.38) is drawn in a fixed-width
+ * font: the screen font itself when it is not proportional, otherwise
+ * the ROM's topaz 8 (when it fits the row), in plain style and the role's
+ * pen, one column right of the edge, with a two-pixel bar in the screen's
+ * fill pen at the left so a block stands out from the text around it.
+ *
  * Resources and who owns them:
  *  - the shown text: handed over with oc_transcript_amiga_set_text (a
  *    malloc'd string, freed here when replaced or disposed);
@@ -30,7 +42,9 @@
  *    that same screen (oc_transcript_amiga_set_appearance,
  *    oc_transcript_amiga_detach, oc_transcript_amiga_dispose), before
  *    the screen closes;
- *  - the render hook (oc_transcript_amiga_hook) for SPACE_RenderHook.
+ *  - the render hook (oc_transcript_amiga_hook) for SPACE_RenderHook;
+ *  - the code font, when topaz had to be opened for it: closed when the
+ *    text font changes and in oc_transcript_amiga_detach/_dispose.
  * The window, the transcript space gadget and its scroller stay the
  * caller's; their current pointers are handed in as they change.
  *
@@ -56,9 +70,45 @@ typedef struct oc_transcript_appearance {
     unsigned long assistant_rgb;
 } oc_transcript_appearance;
 
+/*
+ * Draws `lines` rows of the picture of figure id from its row src_y at
+ * left/top, at most max_width pixels wide (0.9.30; the window's
+ * oc_chat_thumb_amiga_draw). *width gets the pixels drawn across. 0 when
+ * nothing was drawn: the rows then show the background. May run in the
+ * render hook's context.
+ */
+typedef int (*oc_transcript_figure_fn)(void *user, struct RastPort *rp, unsigned long id,
+    long left, long top, unsigned int src_y, unsigned int lines, unsigned int max_width,
+    unsigned int *width);
+
+/* A figure as it is shown now (oc_transcript_amiga_figures): its id, the
+ * picture's box in window coordinates (top may lie above the painted
+ * area when the view starts inside the picture) and the rows of it in
+ * view. */
+typedef struct oc_transcript_figure_seen {
+    unsigned long id;
+    struct IBox box;
+    unsigned int rows_visible;
+    unsigned int rows;
+} oc_transcript_figure_seen;
+
+/* Figures whose drawn width is remembered (the proof's boxes). */
+#define OC_TRANSCRIPT_FIGURE_WIDTHS 8U
+
+/* A code row as it is shown now (oc_transcript_amiga_code_rows): its
+ * text's box in window coordinates (left is where the first column
+ * starts) and its bytes in the shown text. */
+typedef struct oc_transcript_code_seen {
+    struct IBox box;
+    unsigned long start;
+    unsigned int length;
+} oc_transcript_code_seen;
+
 /* oc_transcript_amiga_input result bit: a drag scrolled the view (an
  * explicit scroll: the window stops following). */
 #define OC_TRANSCRIPT_SCROLLED 1
+/* ... a press on the down arrow (0.9.40): jump to the newest line. */
+#define OC_TRANSCRIPT_ARROW 2
 
 typedef struct oc_transcript_amiga {
     char *text;
@@ -75,6 +125,9 @@ typedef struct oc_transcript_amiga {
     ULONG top;
     ULONG total;
     ULONG visible;
+    /* Lines the view keeps at least (1.0.16, oc_tv_follow_floor): empty
+     * rows below a held view instead of moving it. 0: none. */
+    ULONG floor_total;
     ULONG drawn_top;
     int drawn_valid;
     /* First visual line whose text changed since the last paint. */
@@ -87,6 +140,7 @@ typedef struct oc_transcript_amiga {
     ULONG pen_background;
     ULONG pen_user;
     ULONG pen_assistant;
+    ULONG pen_code_bar;
     LONG obtained_user;
     LONG obtained_assistant;
     oc_tv_selection selection;
@@ -104,13 +158,59 @@ typedef struct oc_transcript_amiga {
     struct Gadget *gadget;
     struct Gadget *scroller;
     struct Hook render_hook;
+    /* Font of code lines; code_font_opened when it was opened here. */
+    struct TextFont *code_font;
+    int code_font_opened;
     oc_transcript_report_fn report;
     void *report_user;
+    /* Pictures of figure rows (0.9.30); without them figure rows stay
+     * empty. The width last drawn per figure, for the proof. */
+    oc_transcript_figure_fn figure;
+    void *figure_user;
+    unsigned long figure_ids[OC_TRANSCRIPT_FIGURE_WIDTHS];
+    UWORD figure_widths[OC_TRANSCRIPT_FIGURE_WIDTHS];
+    unsigned int figure_next;
+    /* The down arrow (0.9.40): wanted by the window, drawn now, and its
+     * box relative to the window when drawn. */
+    int arrow_wanted;
+    int arrow_drawn;
+    struct IBox arrow_box;
+    ULONG pen_shine;
+    ULONG pen_shadow;
+    /* The window's task (review A-36). The render hook paints only there;
+     * on another task it clears its box, sets deferred and wakes the owner
+     * with wake_signal, and the window repaints through
+     * oc_transcript_amiga_take_deferred. */
+    struct Task *owner;
+    ULONG wake_signal;
+    volatile int deferred;
 } oc_transcript_amiga;
 
 /* The struct must be zeroed first. */
 void oc_transcript_amiga_init(oc_transcript_amiga *transcript,
     oc_transcript_report_fn report, void *user);
+
+/* Who draws the pictures of figure rows (oc_transcript_figure.h). */
+void oc_transcript_amiga_set_figures(oc_transcript_amiga *transcript,
+    oc_transcript_figure_fn figure, void *user);
+
+/* Every code row currently in view (at most capacity), top to bottom,
+ * and the code font (*font may be NULL). Returns how many; 0 before a
+ * paint. */
+unsigned int oc_transcript_amiga_code_rows(const oc_transcript_amiga *transcript,
+    oc_transcript_code_seen *seen, unsigned int capacity, struct TextFont **font);
+
+/* Every figure currently in view (at most capacity), top to bottom.
+ * Returns how many; 0 before a paint. */
+unsigned int oc_transcript_amiga_figures(const oc_transcript_amiga *transcript,
+    oc_transcript_figure_seen *seen, unsigned int capacity);
+
+/* The pictures still to be loaded (oc_figure_parse_pending_at) on the
+ * lines in view and `margin` lines around them, nearest to the view first
+ * (at most capacity): their message's seq and, when indexes is not NULL,
+ * their index in the message. 0 before a paint. */
+unsigned int oc_transcript_amiga_pending(const oc_transcript_amiga *transcript,
+    unsigned long margin, unsigned long *seqs, unsigned int *indexes, unsigned int capacity);
 
 /* Styles and colours; drops obtained pens, the next paint is full. */
 void oc_transcript_amiga_set_appearance(oc_transcript_amiga *transcript,
@@ -151,6 +251,10 @@ struct Hook *oc_transcript_amiga_hook(oc_transcript_amiga *transcript);
  * changed tail. The view is not redrawn: measure and scroll next.
  */
 void oc_transcript_amiga_set_text(oc_transcript_amiga *transcript, char *contents);
+/* The same with the change from the shown text to contents already
+ * measured (oc_tv_change_of, #32). */
+void oc_transcript_amiga_set_text_with(oc_transcript_amiga *transcript, char *contents,
+    const oc_tv_change *change);
 /* The shown text, or NULL before any. */
 const char *oc_transcript_amiga_text(const oc_transcript_amiga *transcript);
 
@@ -166,8 +270,20 @@ void oc_transcript_amiga_view(const oc_transcript_amiga *transcript,
 int oc_transcript_amiga_scroll_to(oc_transcript_amiga *transcript, ULONG first,
     ULONG *set);
 
+/* The view keeps at least lines lines (empty rows below the text) so a
+ * held top is not moved when the text is shorter for a moment (1.0.16).
+ * 0: only the text's lines. */
+void oc_transcript_amiga_set_floor(oc_transcript_amiga *transcript, ULONG lines);
+
 /* Brings the window up to date with the least drawing. */
 void oc_transcript_amiga_refresh(oc_transcript_amiga *transcript);
+
+/*
+ * 1 (once) when the render hook ran on another task and only cleared its
+ * box: the next refresh then repaints the whole view. Window task only;
+ * checked on every wakeup of the event loop.
+ */
+int oc_transcript_amiga_take_deferred(oc_transcript_amiga *transcript);
 
 /* Sets the scroller to the view when it changed. */
 void oc_transcript_amiga_sync_scroller(oc_transcript_amiga *transcript);
@@ -182,6 +298,20 @@ void oc_transcript_amiga_scroller_moved(oc_transcript_amiga *transcript);
  */
 int oc_transcript_amiga_input(oc_transcript_amiga *transcript,
     const struct IntuiMessage *message);
+
+/*
+ * The down arrow (0.9.40): a small classic button at the right end of the
+ * last full row, over the text, saying that reply text arrived below the
+ * view. Drawn after every paint while wanted, removed by repainting its
+ * row; a press on it is OC_TRANSCRIPT_ARROW instead of a selection.
+ */
+void oc_transcript_amiga_set_arrow(oc_transcript_amiga *transcript, int wanted);
+/* Its box in window coordinates while drawn; 0 when not drawn. */
+int oc_transcript_amiga_arrow_box(const oc_transcript_amiga *transcript, struct IBox *box);
+
+/* The wrap cache (the window's follow policy resolves byte anchors with
+ * it; it always holds the shown text's wrap once measured). */
+const oc_transcript_layout *oc_transcript_amiga_layout(const oc_transcript_amiga *transcript);
 
 /* The marked text for the clipboard; 0 when nothing is marked. */
 int oc_transcript_amiga_marked(const oc_transcript_amiga *transcript,

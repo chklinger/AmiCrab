@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "openclaw/oc_identity.h"
@@ -30,7 +31,12 @@ static void expect_true(int condition, const char *name)
 static int test_prefix_setup(void)
 {
 #if OC_TEST_HOST
-    strcpy(test_prefix, "/tmp/oc-keystore-XXXXXX");
+    /* Never a fixed /tmp: the caller's $TMPDIR (the build's scratch). */
+    const char *base = getenv("TMPDIR");
+    if (base == NULL || base[0] == '\0' || strlen(base) + 32U > sizeof(test_prefix)) return -1;
+    strcpy(test_prefix, base);
+    if (test_prefix[strlen(test_prefix) - 1U] != '/') strcat(test_prefix, "/");
+    strcat(test_prefix, "oc-keystore-XXXXXX");
     if (mkdtemp(test_prefix) == NULL) return -1;
     strcat(test_prefix, "/");
 #else

@@ -71,6 +71,28 @@ cp build/generated/Credits.txt "$PACKAGE_DIR/Credits.txt"
 cp build/generated/catalogs/deutsch/OpenClaw.catalog "$PACKAGE_DIR/Catalogs/deutsch/OpenClaw.catalog"
 python3 -I -B scripts/catalog.py dump "$PACKAGE_DIR/Catalogs/deutsch/OpenClaw.catalog" >/dev/null
 
+# Never an internal online-update test build (0.9.38): those trust only a
+# disposable test key (include/openclaw/oc_update_keys.h).
+for program in AmiCrab OpenClawNode OpenClawStart; do
+    if LC_ALL=C grep -aq 'AmiCrab-Update-Test-Build' "$PACKAGE_DIR/$program"; then
+        echo "$program is an internal update test build; it is never packaged" >&2
+        exit 1
+    fi
+done
+
+# The release trust key (scripts/release-key.mjs): once it is set up
+# (scripts/release-sign.mjs init), AmiCrab must embed exactly it. Without one
+# the package can be tested on hardware but is never signed or promoted.
+RELEASE_KEY=absent
+key_rc=0
+node scripts/release-key.mjs check --require >/dev/null || key_rc=$?
+case $key_rc in
+0)  node scripts/release-key.mjs binary --file "$PACKAGE_DIR/AmiCrab" >/dev/null
+    RELEASE_KEY=present ;;
+3)  echo "note: no release key set up; this package is never signed or promoted (docs/RELEASE.md)" >&2 ;;
+*)  exit 1 ;;
+esac
+
 # Every identity string names this version.
 strings "$PACKAGE_DIR/AmiCrab" | grep -q "^\$VER: AmiCrab $VERSION ($DATE)\$"
 strings "$PACKAGE_DIR/OpenClawStart" | grep -q "$VERSION"
@@ -92,4 +114,4 @@ done
 (cd "$PACKAGE_DIR" && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort |
     while IFS= read -r f; do shasum -a 256 "$f"; done >SHA256SUMS)
 test "$(wc -l <"$PACKAGE_DIR/SHA256SUMS" | tr -d ' ')" = 15
-printf 'PACKAGE_STAGED version=%s dir=%s\n' "$VERSION" "$PACKAGE_DIR"
+printf 'PACKAGE_STAGED version=%s dir=%s release_key=%s\n' "$VERSION" "$PACKAGE_DIR" "$RELEASE_KEY"

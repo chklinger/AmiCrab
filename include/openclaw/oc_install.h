@@ -13,8 +13,11 @@
  * Every path in a generated script is quoted, so drawers with spaces work on
  * any volume. A drawer is accepted when it is absolute ("Volume:..."), not
  * longer than OC_INSTALL_DRAWER_MAX, ends neither in '/' nor in a space and
- * holds no '"', '*', or control characters (AmigaDOS quoting cannot carry
- * them safely). The volume root itself ("Work:") is accepted; its
+ * holds no '"', no control characters and, since 1.0.20 (review C-M4), none
+ * of the AmigaDOS pattern characters # ? * ( ) | ~ [ ] % ' nor ` and $
+ * (Delete in the uninstaller reads its arguments as patterns, Execute
+ * expands $variables; quoting carries none of them safely) - the same set
+ * oc_update_drawer_valid refuses, plus $. The volume root itself ("Work:") is accepted; its
  * uninstaller then removes the files but never the volume.
  */
 
@@ -23,8 +26,11 @@
 /* The uninstaller's last step, run as its own process (Execute keeps the
  * uninstaller open until it ends). */
 #define OC_INSTALL_FINISH_SCRIPT "T:AmiCrab-Uninstall-Finish"
-/* Room for the longest generated script (the uninstaller). */
-#define OC_INSTALL_SCRIPT_MAX 20480U
+/* Room for the longest generated script (the uninstaller; since #4/#5 it
+ * also removes the token stores and their siblings, since #117 the
+ * adoption files of each credential record). OpenClawStart allocates it
+ * (AllocVec), the stack never holds it. */
+#define OC_INSTALL_SCRIPT_MAX 36864U
 
 typedef enum oc_install_script {
     OC_INSTALL_SCRIPT_START_NODE = 0,  /* Start-OpenClawNode */

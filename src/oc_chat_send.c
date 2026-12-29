@@ -35,6 +35,12 @@ int oc_chat_send_pending(const oc_chat_send *send)
     return oc_chat_outbox_used(&send->outbox) != 0U || send->forget_count != 0U;
 }
 
+int oc_chat_send_busy_pending(const oc_chat_send *send)
+{
+    return !oc_chat_outbox_parkable(&send->outbox) || send->forget_count != 0U ||
+        send->send_slot >= 0;
+}
+
 oc_chat_compose_check oc_chat_send_compose_check(int need_identity, int check_restored_chat,
     int switch_pending, int gateway_missing)
 {
@@ -104,6 +110,9 @@ void oc_chat_send_run_id(oc_chat_send *send, unsigned long ticks, unsigned long 
 
 int oc_chat_send_next(oc_chat_send *send, unsigned long now, unsigned int *slot)
 {
+    /* Released runs are forgotten first (#71): a new run would take a
+     * worker place that a released one still holds. */
+    if (send->forget_count != 0U) return 0;
     if (send->unsent_until != 0UL && now < send->unsent_until) return 0;
     send->unsent_until = 0UL;
     return oc_chat_outbox_next(&send->outbox, slot);
@@ -160,7 +169,12 @@ int oc_chat_send_status(const oc_chat_send *send, const char *open_key, char *te
     text[0] = '\0';
     queued = oc_chat_outbox_queued(&send->outbox, open_key);
     state = NULL;
-    if (oc_chat_outbox_active(&send->outbox, open_key, &slot)) {
+    /* Several messages may be under way (#122): what runs now speaks
+     * first, then what is unclear, then what waits for the user. */
+    if (oc_chat_outbox_oldest(&send->outbox, open_key, OC_CHAT_OUTBOX_SENDING, &slot) ||
+        oc_chat_outbox_oldest(&send->outbox, open_key, OC_CHAT_OUTBOX_WAITING, &slot) ||
+        oc_chat_outbox_oldest(&send->outbox, open_key, OC_CHAT_OUTBOX_UNCERTAIN, &slot) ||
+        oc_chat_outbox_oldest(&send->outbox, open_key, OC_CHAT_OUTBOX_HELD, &slot)) {
         entry = &send->outbox.entries[slot];
         if (entry->state == OC_CHAT_OUTBOX_SENDING) {
             state = oc_text(MSG_SENDING);
@@ -168,7 +182,8 @@ int oc_chat_send_status(const oc_chat_send *send, const char *open_key, char *te
             state = entry->abort_requested ? oc_text(MSG_ABORT_REQUESTED)
                 : oc_text(MSG_DELIVERED_WAITING);
         } else if (entry->state == OC_CHAT_OUTBOX_HELD) {
-            state = oc_text(MSG_HELD);
+            state = oc_text(entry->maybe_written ? MSG_UNSENT_UNCONFIRMED
+                : entry->restored ? MSG_UNSENT_RESTORED_HELD : MSG_HELD);
         } else if (entry->reason == OC_CHAT_OUTBOX_REASON_NO_ACK) {
             state = oc_text(MSG_NO_ACK);
         } else if (entry->reason == OC_CHAT_OUTBOX_REASON_LINK) {
@@ -197,25 +212,25 @@ oc_chat_abort_action oc_chat_send_abort_plan(const oc_chat_send *send,
     const oc_chat_abort_input *input, unsigned int *slot)
 {
     unsigned int own;
-    const oc_chat_outbox_entry *entry;
-    if (oc_chat_outbox_active(&send->outbox, input->open_key, &own)) {
+    /* The reply that runs: the oldest acknowledged run. A second press
+     * while its abort is under way does not reach for the next one. */
+    if (oc_chat_outbox_oldest(&send->outbox, input->open_key, OC_CHAT_OUTBOX_WAITING, &own)) {
         if (slot != NULL) *slot = own;
-        entry = &send->outbox.entries[own];
-        switch (entry->state) {
-        case OC_CHAT_OUTBOX_SENDING:
-            /* Only the message the running SEND carries can be stopped. */
-            return input->command_active && send->send_slot == (int)own
-                ? OC_CHAT_ABORT_SENDING : OC_CHAT_ABORT_OWN_NOTHING;
-        case OC_CHAT_OUTBOX_WAITING:
-            return entry->abort_requested == 0 ? OC_CHAT_ABORT_REPLY : OC_CHAT_ABORT_OWN_NOTHING;
-        case OC_CHAT_OUTBOX_UNCERTAIN:
-            return OC_CHAT_ABORT_RELEASE;
-        case OC_CHAT_OUTBOX_HELD:
-            return OC_CHAT_ABORT_HELD;
-        default:
-            return OC_CHAT_ABORT_OWN_NOTHING;
-        }
+        return send->outbox.entries[own].abort_requested == 0
+            ? OC_CHAT_ABORT_REPLY : OC_CHAT_ABORT_OWN_NOTHING;
     }
+    if (oc_chat_outbox_oldest(&send->outbox, input->open_key, OC_CHAT_OUTBOX_SENDING, &own)) {
+        if (slot != NULL) *slot = own;
+        /* Only the message the running SEND carries can be stopped. */
+        return input->command_active && send->send_slot == (int)own
+            ? OC_CHAT_ABORT_SENDING : OC_CHAT_ABORT_OWN_NOTHING;
+    }
+    if (oc_chat_outbox_oldest(&send->outbox, input->open_key, OC_CHAT_OUTBOX_UNCERTAIN, &own)) {
+        if (slot != NULL) *slot = own;
+        return OC_CHAT_ABORT_RELEASE;
+    }
+    /* QUEUED and HELD messages are not running: Abbrechen leaves them
+     * (and the draft) alone and stops whatever command runs (#122). */
     if (input->session_running) {
         /* Only the running command ends; the connection stays for the
          * next one. Another chat's send is not this chat's to cancel. */
@@ -263,6 +278,24 @@ unsigned long oc_chat_send_held_text(oc_chat_held_outcome outcome)
     return MSG_UNSENT_KEPT_ERROR;
 }
 
+int oc_chat_send_own_running(const oc_chat_send *send, const char *open_key)
+{
+    return oc_chat_outbox_oldest(&send->outbox, open_key, OC_CHAT_OUTBOX_WAITING, NULL) ||
+        oc_chat_outbox_oldest(&send->outbox, open_key, OC_CHAT_OUTBOX_SENDING, NULL) ||
+        oc_chat_outbox_oldest(&send->outbox, open_key, OC_CHAT_OUTBOX_UNCERTAIN, NULL);
+}
+
+int oc_chat_send_refresh_now(const oc_chat_send *send, const char *session_key)
+{
+    return !oc_chat_outbox_oldest(&send->outbox, session_key, OC_CHAT_OUTBOX_WAITING, NULL) &&
+        !oc_chat_outbox_oldest(&send->outbox, session_key, OC_CHAT_OUTBOX_SENDING, NULL);
+}
+
+int oc_chat_send_unsent_pick(const oc_chat_send *send, const char *open_key, unsigned int *slot)
+{
+    return oc_chat_outbox_oldest(&send->outbox, open_key, OC_CHAT_OUTBOX_HELD, slot);
+}
+
 int oc_chat_send_held_take(oc_chat_send *send, unsigned int slot, oc_chat_held_outcome outcome)
 {
     if (outcome != OC_CHAT_HELD_RETURNED || slot >= OC_CHAT_OUTBOX_CAPACITY ||
@@ -276,18 +309,52 @@ void oc_chat_send_request_abort(oc_chat_send *send, unsigned int slot)
     oc_chat_outbox_abort_requested(&send->outbox, slot);
 }
 
+/* Place of key + run in the forget queue, or -1. */
+static int forget_find(const oc_chat_send *send, const char *key, const char *run)
+{
+    unsigned int i;
+    for (i = 0U; i < send->forget_count; i++)
+        if (strcmp(send->forget_key[i], key) == 0 && strcmp(send->forget_run[i], run) == 0)
+            return (int)i;
+    return -1;
+}
+
+/* Adds key + run at the end (front: first in line again); 0 when full. */
+static int forget_put(oc_chat_send *send, const char *key, const char *run, int front)
+{
+    unsigned int i;
+    if (forget_find(send, key, run) >= 0) return 1;
+    if (send->forget_count >= OC_CHAT_OUTBOX_CAPACITY) return 0;
+    i = send->forget_count;
+    if (front) {
+        for (; i != 0U; i--) {
+            memcpy(send->forget_key[i], send->forget_key[i - 1U], OC_CHAT_SESSION_CAPACITY);
+            memcpy(send->forget_run[i], send->forget_run[i - 1U], OC_CHAT_ID_CAPACITY);
+        }
+    }
+    copy_text(send->forget_key[i], OC_CHAT_SESSION_CAPACITY, key);
+    copy_text(send->forget_run[i], OC_CHAT_ID_CAPACITY, run);
+    send->forget_count++;
+    return 1;
+}
+
 int oc_chat_send_release(oc_chat_send *send, const char *session_key)
 {
     char run[OC_CHAT_ID_CAPACITY];
     char key[OC_CHAT_SESSION_CAPACITY];
+    unsigned int slot;
     /* The key may be the entry's own text, which the release clears. */
     copy_text(key, sizeof(key), session_key);
+    if (!oc_chat_outbox_oldest(&send->outbox, key, OC_CHAT_OUTBOX_UNCERTAIN, &slot)) return 0;
+    copy_text(run, sizeof(run), send->outbox.entries[slot].run_id);
+    /* No room to remember its forget: the message stays unclear rather
+     * than keep a worker place nobody frees (#71). Unreachable while no
+     * SEND starts before the forgets are out (oc_chat_send_next). */
+    if (run[0] != '\0' && forget_find(send, key, run) < 0 &&
+            send->forget_count >= OC_CHAT_OUTBOX_CAPACITY)
+        return 0;
     if (!oc_chat_outbox_release(&send->outbox, key, run, sizeof(run))) return 0;
-    if (run[0] != '\0' && send->forget_count < OC_CHAT_OUTBOX_CAPACITY) {
-        copy_text(send->forget_key[send->forget_count], OC_CHAT_SESSION_CAPACITY, key);
-        copy_text(send->forget_run[send->forget_count], OC_CHAT_ID_CAPACITY, run);
-        send->forget_count++;
-    }
+    if (run[0] != '\0') (void)forget_put(send, key, run, 0);
     return 1;
 }
 
@@ -295,10 +362,14 @@ int oc_chat_send_next_abort(oc_chat_send *send, oc_chat_abort_request *request)
 {
     unsigned int i;
     if (send->forget_count != 0U) {
+        /* Oldest first; the rest moves up. */
+        copy_text(request->session_key, sizeof(request->session_key), send->forget_key[0]);
+        copy_text(request->run_id, sizeof(request->run_id), send->forget_run[0]);
         send->forget_count--;
-        copy_text(request->session_key, sizeof(request->session_key),
-            send->forget_key[send->forget_count]);
-        copy_text(request->run_id, sizeof(request->run_id), send->forget_run[send->forget_count]);
+        for (i = 0U; i < send->forget_count; i++) {
+            memcpy(send->forget_key[i], send->forget_key[i + 1U], OC_CHAT_SESSION_CAPACITY);
+            memcpy(send->forget_run[i], send->forget_run[i + 1U], OC_CHAT_ID_CAPACITY);
+        }
         request->forget = 1;
         request->slot = -1;
         send->abort_slot = -1;
@@ -321,6 +392,10 @@ int oc_chat_send_next_abort(oc_chat_send *send, oc_chat_abort_request *request)
 
 void oc_chat_send_abort_not_started(oc_chat_send *send, const oc_chat_abort_request *request)
 {
+    /* The worker never saw this forget (it drops the run only as the
+     * ABORT starts): first in line again. The place it was taken from is
+     * still free, so this cannot fail. */
+    if (request->forget) (void)forget_put(send, request->session_key, request->run_id, 1);
     if (request->slot >= 0 && request->slot < (int)OC_CHAT_OUTBOX_CAPACITY)
         send->outbox.entries[request->slot].abort_requested = 1;
     send->abort_slot = -1;

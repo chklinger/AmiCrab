@@ -29,6 +29,20 @@
  *   with OC_CHAT_SESSION_IDLE clears what was observed before the list
  *   request was sent (report numbers, see below). A queued or ambiguous
  *   row (neither flag) changes nothing.
+ * - Linked children: a roster row with OC_CHAT_SESSION_CHILDREN_ACTIVE
+ *   (hasActiveSubagentRun, live Gateway aggregate) adds or refreshes a
+ *   separate children fact of that chat, so a parent that yielded or
+ *   finished its own turn keeps the symbol while one or more of its
+ *   helpers work. The chat's own END, own ACTIVE, and an IDLE row never
+ *   touch it; only a fresh roster row without the flag (observed after the
+ *   fact) removes it. Every END (also a subagent's, which is never stored)
+ *   asks for a roster check soon while a children fact exists, so the
+ *   symbol clears promptly after the last helper finished; otherwise the
+ *   regular 45 s check confirms or ends it. The first ACTIVE of a new
+ *   subagent run asks for one check while no children fact is known, so a
+ *   parent that yields right after spawning still gets its symbol. Queued
+ *   or ambiguous own state is unaffected; the Gateway's aggregate itself
+ *   also counts a helper that is queued or paused for continuation.
  *
  * Silence is not an end. A run may go quiet for minutes (a long tool call
  * sends one item at its start and one at its end). Once a fact has had no
@@ -51,6 +65,21 @@
  * A late ACTIVE of a run whose END was already seen is ignored (bounded
  * ring of recent ends), so reordered frames cannot resurrect it.
  *
+ * 1.0.22 #116: the Gateway's hasActiveRun is an aggregate of every runtime
+ * owner of the chat (its turns, background continuations, other owners);
+ * sessions.list does not say which runs it counts. A concrete run that
+ * replaced a run-less roster fact, or was confirmed by a RUNNING row,
+ * carries that aggregate (aggregate=1): when it ends, another owner of the
+ * same chat may still work. Its END therefore leaves a run-less fact for
+ * that chat (counted as held) and asks for a roster check at once; the
+ * check's IDLE row ends it, a RUNNING row keeps it. Only that chat's own
+ * row decides, so no other chat or process lights it. Work the Gateway
+ * does not attribute to a chat (sessionless/internal runs, sessions it
+ * created independently, rows beyond the first page) cannot be shown.
+ * oc_chat_activity_state tells a chat whose activity rests only on the
+ * Gateway's aggregate, with no run identity known (UNIDENTIFIED), from one
+ * with a known run, an own WAITING run, or working children (KNOWN).
+ *
  * Report numbers: the worker numbers every signal it reports and every
  * end of an own run (1, 2, ...) and records the count when it sends a
  * sessions.list request; facts observed up to that count are older than
@@ -69,6 +98,10 @@
 
 typedef struct oc_chat_activity_run {
     int used;
+    /* 1: a roster children fact (CHILDREN_ACTIVE), never a run of the chat. */
+    int children;
+    /* #116: the Gateway's aggregate for the chat backed this run too. */
+    int aggregate;
     char key[OC_CHAT_OUTBOX_KEY_CAPACITY];
     /* "" for a roster fact without a known run id. */
     char run[OC_CHAT_OUTBOX_RUN_CAPACITY];
@@ -99,6 +132,8 @@ typedef struct oc_chat_activity {
     unsigned long dropped;
     unsigned long evicted;
     unsigned long ignored;
+    /* #116: ends that left a run-less fact for the aggregate's check. */
+    unsigned long held;
 } oc_chat_activity;
 
 void oc_chat_activity_init(oc_chat_activity *activity);
@@ -167,6 +202,21 @@ int oc_chat_activity_foreign(const oc_chat_activity *activity, const char *key);
 /* An acknowledged own run (WAITING) of key. */
 int oc_chat_activity_own(const oc_chat_outbox *box, const char *key);
 
+/* #116: what the symbol of key rests on. */
+typedef enum oc_chat_activity_shown {
+    OC_CHAT_ACTIVITY_NONE = 0,
+    /* An own WAITING run, a run with a known id, or working children. */
+    OC_CHAT_ACTIVITY_KNOWN = 1,
+    /* Only the Gateway's aggregate (hasActiveRun) without a run identity,
+     * or an end whose aggregate check is pending. */
+    OC_CHAT_ACTIVITY_UNIDENTIFIED = 2
+} oc_chat_activity_shown;
+
+oc_chat_activity_shown oc_chat_activity_state(
+    const oc_chat_activity *activity,
+    const oc_chat_outbox *box,
+    const char *key);
+
 /* The symbol: own WAITING run or a foreign fact. box may be NULL. */
 int oc_chat_activity_running(
     const oc_chat_activity *activity,
@@ -178,7 +228,9 @@ int oc_chat_activity_running(
 /*
  * Rate limit of the worker's reports: ACTIVE of a run is passed when it is
  * new or OC_CHAT_RUN_ACTIVITY_INTERVAL_S passed since its last report; END
- * always passes and forgets the run. Reset on every new connection.
+ * always passes and forgets the run. A subagent run key (never stored by
+ * the window, only a hint to re-read the roster) passes its first ACTIVE
+ * and its END, never its ongoing activity. Reset on every new connection.
  */
 typedef struct oc_chat_activity_gate_entry {
     int used;

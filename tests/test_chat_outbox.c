@@ -266,12 +266,12 @@ static void test_same_chat_fifo(void)
     model_init(&m);
     CHECK(model_type(&m, CHAT_A, "eins"));
     CHECK(model_dispatch(&m, "run-1"));
-    model_ack(&m, OC_CHAT_SEND_RESULT_ACCEPTED);
-    /* Send is allowed again: the next messages wait in order. */
+    /* Typed while "eins" is still being written: it waits for that write
+     * only (one write at a time, in order). */
     CHECK(model_type(&m, CHAT_A, "zwei"));
-    CHECK(model_type(&m, CHAT_A, "drei"));
-    CHECK(oc_chat_outbox_queued(&m.box, CHAT_A) == 2U);
     CHECK(!model_dispatch(&m, "run-2"));
+    model_ack(&m, OC_CHAT_SEND_RESULT_ACCEPTED);
+    CHECK(model_type(&m, CHAT_A, "drei"));
     count = oc_chat_outbox_list(&m.box, CHAT_A, list, OC_CHAT_OUTBOX_CAPACITY);
     CHECK(count == 3U);
     CHECK(strcmp(m.box.entries[list[0]].text, "eins") == 0);
@@ -279,26 +279,42 @@ static void test_same_chat_fifo(void)
     CHECK(strcmp(m.box.entries[list[1]].text, "zwei") == 0);
     CHECK(strcmp(m.box.entries[list[2]].text, "drei") == 0);
     CHECK(m.box.entries[list[2]].state == OC_CHAT_OUTBOX_QUEUED);
-    /* Another chat is never held up by A's queue. */
+    /* #122: "eins"'s reply still runs, yet "zwei" goes out now, exactly
+     * once and before "drei". */
+    CHECK(model_dispatch(&m, "run-2"));
+    CHECK(strcmp(m.written[1], "zwei") == 0);
+    CHECK(!model_dispatch(&m, "run-3"));
+    model_ack(&m, OC_CHAT_SEND_RESULT_ACCEPTED);
+    CHECK(model_dispatch(&m, "run-3"));
+    CHECK(strcmp(m.written[2], "drei") == 0);
+    model_ack(&m, OC_CHAT_SEND_RESULT_ACCEPTED);
+    CHECK(oc_chat_outbox_queued(&m.box, CHAT_A) == 0U);
+    CHECK(state_of(&m, CHAT_A, "run-1") == OC_CHAT_OUTBOX_WAITING);
+    CHECK(state_of(&m, CHAT_A, "run-2") == OC_CHAT_OUTBOX_WAITING);
+    CHECK(state_of(&m, CHAT_A, "run-3") == OC_CHAT_OUTBOX_WAITING);
+    /* Another chat is never held up by A. */
     CHECK(model_type(&m, CHAT_B, "B eins"));
     CHECK(model_dispatch(&m, "run-b1"));
-    CHECK(strcmp(m.written[1], "B eins") == 0);
+    CHECK(strcmp(m.written[3], "B eins") == 0);
     model_ack(&m, OC_CHAT_SEND_RESULT_ACCEPTED);
+    /* Each run ends on its own; nothing is written again. */
     model_frame(&m, chat_frame(frame, "run-1", CHAT_A, "final"));
     CHECK(m.effect == OC_CHAT_OUTBOX_ENDED);
-    CHECK(model_dispatch(&m, "run-2"));
-    CHECK(strcmp(m.written[2], "zwei") == 0);
-    model_ack(&m, OC_CHAT_SEND_RESULT_ACCEPTED);
-    CHECK(!model_dispatch(&m, "run-3"));
-    model_frame(&m, chat_frame(frame, "run-2", CHAT_A, "error"));
+    model_frame(&m, chat_frame(frame, "run-3", CHAT_A, "error"));
     CHECK(m.effect == OC_CHAT_OUTBOX_ENDED);
-    CHECK(model_dispatch(&m, "run-3"));
-    CHECK(strcmp(m.written[3], "drei") == 0);
+    CHECK(state_of(&m, CHAT_A, "run-2") == OC_CHAT_OUTBOX_WAITING);
+    model_frame(&m, chat_frame(frame, "run-2", CHAT_A, "final"));
+    CHECK(m.effect == OC_CHAT_OUTBOX_ENDED);
+    CHECK(!model_dispatch(&m, "run-again"));
     /* A rejected message leaves; the queue goes on. */
+    CHECK(model_type(&m, CHAT_A, "vier"));
+    CHECK(model_type(&m, CHAT_A, "fuenf"));
+    CHECK(model_dispatch(&m, "run-4"));
     model_ack(&m, OC_CHAT_SEND_RESULT_REJECTED);
     CHECK(m.effect == OC_CHAT_OUTBOX_ENDED);
-    CHECK(oc_chat_outbox_queued(&m.box, CHAT_A) == 0U);
-    CHECK(m.writes == 4UL);
+    CHECK(model_dispatch(&m, "run-5"));
+    CHECK(strcmp(m.written[5], "fuenf") == 0);
+    CHECK(m.writes == 6UL);
 }
 
 static void test_missing_final_with_unrelated_activity(void)
@@ -310,7 +326,6 @@ static void test_missing_final_with_unrelated_activity(void)
     CHECK(model_type(&m, CHAT_A, "lange Frage"));
     CHECK(model_dispatch(&m, "run-slow"));
     model_ack(&m, OC_CHAT_SEND_RESULT_ACCEPTED);
-    CHECK(model_type(&m, CHAT_A, "danach"));
     CHECK(model_type(&m, CHAT_B, "B"));
     CHECK(model_dispatch(&m, "run-b"));
     model_ack(&m, OC_CHAT_SEND_RESULT_ACCEPTED);
@@ -328,18 +343,24 @@ static void test_missing_final_with_unrelated_activity(void)
     CHECK(m.box.entries[slot].reason == OC_CHAT_OUTBOX_REASON_NO_REPLY);
     /* B kept its own activity and is not affected. */
     CHECK(state_of(&m, CHAT_B, "run-b") == OC_CHAT_OUTBOX_WAITING);
-    /* Missing completion is not a failure: no resend, the queue holds. */
-    CHECK(!model_dispatch(&m, "run-next"));
-    CHECK(m.writes == 2UL);
-    /* Later ticks keep it as it is (B, silent now, times out on its own). */
-    CHECK(oc_chat_outbox_tick(&m.box, m.now + 1000UL) == 1U);
-    CHECK(state_of(&m, CHAT_A, "run-slow") == OC_CHAT_OUTBOX_UNCERTAIN);
-    CHECK(state_of(&m, CHAT_B, "run-b") == OC_CHAT_OUTBOX_UNCERTAIN);
-    /* The late final resolves it, and only then "danach" goes out. */
-    model_frame(&m, chat_frame(frame, "run-slow", CHAT_A, "final"));
-    CHECK(m.effect == OC_CHAT_OUTBOX_ENDED);
+    /* Missing completion is not a failure: never resent. Since #122 it
+     * does not hold the chat's next message back either. */
+    CHECK(!model_dispatch(&m, "run-again"));
+    CHECK(model_type(&m, CHAT_A, "danach"));
     CHECK(model_dispatch(&m, "run-next"));
     CHECK(strcmp(m.written[2], "danach") == 0);
+    model_ack(&m, OC_CHAT_SEND_RESULT_ACCEPTED);
+    CHECK(m.writes == 3UL);
+    /* Later ticks keep it as it is (B, silent now, times out on its own;
+     * "danach" just started). */
+    CHECK(oc_chat_outbox_tick(&m.box, m.now + 1000UL) == 2U);
+    CHECK(state_of(&m, CHAT_A, "run-slow") == OC_CHAT_OUTBOX_UNCERTAIN);
+    CHECK(state_of(&m, CHAT_B, "run-b") == OC_CHAT_OUTBOX_UNCERTAIN);
+    /* The late final resolves it; nothing was written twice. */
+    model_frame(&m, chat_frame(frame, "run-slow", CHAT_A, "final"));
+    CHECK(m.effect == OC_CHAT_OUTBOX_ENDED);
+    CHECK(!model_dispatch(&m, "run-again"));
+    CHECK(m.writes == 3UL);
 }
 
 static void test_scoped_cancel(void)
@@ -469,7 +490,6 @@ static void test_no_replay_after_loss(void)
     model_init(&m);
     /* Written, then the connection broke before the ACK. */
     CHECK(model_type(&m, CHAT_A, "vielleicht"));
-    CHECK(model_type(&m, CHAT_A, "wartet"));
     CHECK(model_dispatch(&m, "run-lost"));
     model_ack(&m, OC_CHAT_SEND_RESULT_UNCERTAIN);
     for (i = 0U; i < 5U; i++) {
@@ -480,13 +500,16 @@ static void test_no_replay_after_loss(void)
     }
     CHECK(m.writes == 1UL);
     CHECK(state_of(&m, CHAT_A, "run-lost") == OC_CHAT_OUTBOX_UNCERTAIN);
-    /* Only the user's explicit decision releases the queue; the lost one is
-     * dropped (aborted), never written again. */
+    /* #122: the next message of the chat goes out anyway; the unclear one
+     * is still never written again. */
+    CHECK(model_type(&m, CHAT_A, "wartet nicht"));
+    CHECK(model_dispatch(&m, "run-next"));
+    CHECK(strcmp(m.written[1], "wartet nicht") == 0);
+    CHECK(m.writes == 2UL);
+    /* Only the user's explicit decision releases it, the oldest first. */
     CHECK(oc_chat_outbox_release(&m.box, CHAT_A, run, sizeof(run)));
     CHECK(strcmp(run, "run-lost") == 0);
-    CHECK(model_dispatch(&m, "run-next"));
-    CHECK(strcmp(m.written[1], "wartet") == 0);
-    CHECK(m.writes == 2UL);
+    CHECK(!oc_chat_outbox_release(&m.box, CHAT_A, run, sizeof(run)));
     /* An acknowledged run whose link dropped is uncertain, not resent. */
     model_ack(&m, OC_CHAT_SEND_RESULT_ACCEPTED);
     CHECK(oc_chat_outbox_link_lost(&m.box, m.now) == 1U);
@@ -494,6 +517,8 @@ static void test_no_replay_after_loss(void)
     CHECK(m.box.entries[slot].state == OC_CHAT_OUTBOX_UNCERTAIN);
     CHECK(m.box.entries[slot].reason == OC_CHAT_OUTBOX_REASON_LINK);
     CHECK(oc_chat_outbox_release(&m.box, CHAT_A, run, sizeof(run)));
+    CHECK(strcmp(run, "run-next") == 0);
+    CHECK(m.writes == 2UL);
     /* Never written: retried, and held after repeated failures. */
     CHECK(model_type(&m, CHAT_B, "offline"));
     for (i = 0U; i < OC_CHAT_OUTBOX_UNSENT_ATTEMPTS; i++) {
@@ -504,14 +529,20 @@ static void test_no_replay_after_loss(void)
     CHECK(m.box.entries[slot].state == OC_CHAT_OUTBOX_HELD);
     CHECK(m.box.entries[slot].run_id[0] == '\0');
     CHECK(!model_dispatch(&m, "run-u"));
+    /* A held (unwritten) message keeps the chat's order: a later one waits. */
+    CHECK(model_type(&m, CHAT_B, "danach"));
+    CHECK(!model_dispatch(&m, "run-d"));
     /* A held message is not "uncertain": release does not apply. */
     CHECK(!oc_chat_outbox_release(&m.box, CHAT_B, run, sizeof(run)));
     CHECK(oc_chat_outbox_retry_held(&m.box, CHAT_A) == 0U);
     CHECK(oc_chat_outbox_retry_held(&m.box, NULL) == 1U);
     CHECK(model_dispatch(&m, "run-u2"));
+    CHECK(strcmp(m.written[m.writes - 1UL], "offline") == 0);
     /* Cancelled before the ACK (chat.abort sent): it leaves. */
     model_ack(&m, OC_CHAT_SEND_RESULT_CANCELLED);
     CHECK(m.effect == OC_CHAT_OUTBOX_ENDED);
+    CHECK(model_dispatch(&m, "run-d"));
+    model_ack(&m, OC_CHAT_SEND_RESULT_REJECTED);
     CHECK(oc_chat_outbox_used(&m.box) == 0U);
     /* Discarding is only for never-written messages. */
     CHECK(model_type(&m, CHAT_B, "weg"));
@@ -522,8 +553,51 @@ static void test_no_replay_after_loss(void)
     model_ack(&m, OC_CHAT_SEND_RESULT_UNSENT);
     CHECK(oc_chat_outbox_discard(&m.box, slot));
     CHECK(oc_chat_outbox_queued(&m.box, CHAT_B) == 1U);
+    /* (The model records the first eight writes only.) */
+    CHECK(oc_chat_outbox_next(&m.box, &slot) && strcmp(m.box.entries[slot].text, "bleibt") == 0);
     CHECK(model_dispatch(&m, "run-b"));
-    CHECK(strcmp(m.written[m.writes - 1UL], "bleibt") == 0);
+}
+
+/*
+ * #122: messages restored after a restart are held; an automatic retry
+ * never sends them, their chat's Senden does. One that may already have
+ * arrived is never sent again and holds nothing back.
+ */
+static void test_restored_messages(void)
+{
+    model m;
+    unsigned int slot;
+    unsigned int other;
+    model_init(&m);
+    CHECK(oc_chat_outbox_restore(&m.box, CHAT_A, "vielleicht da", 0UL, 1, m.now, &slot) ==
+        OC_CHAT_OUTBOX_OK);
+    CHECK(m.box.entries[slot].state == OC_CHAT_OUTBOX_HELD && m.box.entries[slot].maybe_written);
+    CHECK(oc_chat_outbox_restore(&m.box, CHAT_A, "nie gesendet", 0UL, 0, m.now, &other) ==
+        OC_CHAT_OUTBOX_OK);
+    CHECK(m.box.entries[other].restored && !m.box.entries[other].maybe_written);
+    CHECK(!model_dispatch(&m, "x"));
+    CHECK(oc_chat_outbox_retry_held(&m.box, NULL) == 0U);
+    CHECK(!model_dispatch(&m, "x"));
+    /* A new message waits behind the unwritten restored one (order). */
+    CHECK(model_type(&m, CHAT_A, "neu"));
+    CHECK(!model_dispatch(&m, "x"));
+    CHECK(oc_chat_outbox_retry_held(&m.box, CHAT_A) == 1U);
+    CHECK(!m.box.entries[other].restored);
+    CHECK(model_dispatch(&m, "run-1"));
+    CHECK(strcmp(m.written[0], "nie gesendet") == 0);
+    model_ack(&m, OC_CHAT_SEND_RESULT_ACCEPTED);
+    CHECK(model_dispatch(&m, "run-2"));
+    CHECK(strcmp(m.written[1], "neu") == 0);
+    model_ack(&m, OC_CHAT_SEND_RESULT_ACCEPTED);
+    /* The maybe written one stayed where it was, never written. */
+    CHECK(m.box.entries[slot].state == OC_CHAT_OUTBOX_HELD);
+    CHECK(oc_chat_outbox_retry_held(&m.box, CHAT_A) == 0U);
+    CHECK(m.writes == 2UL);
+    CHECK(oc_chat_outbox_oldest(&m.box, CHAT_A, OC_CHAT_OUTBOX_HELD, &other) && other == slot);
+    CHECK(oc_chat_outbox_discard(&m.box, slot));
+    /* Parkable only while nothing is on the Gateway's side. */
+    CHECK(!oc_chat_outbox_parkable(&m.box));
+    CHECK(oc_chat_outbox_restore(&m.box, CHAT_B, "", 0UL, 0, m.now, &slot) == OC_CHAT_OUTBOX_INVALID);
 }
 
 static void test_run_table(void)
@@ -570,6 +644,7 @@ int main(void)
     test_queue_bounds();
     test_stale_and_late();
     test_no_replay_after_loss();
+    test_restored_messages();
     test_run_table();
     if (failures != 0U) {
         printf("test_chat_outbox: %u of %u checks failed\n", failures, checks);

@@ -116,6 +116,28 @@ void oc_sidebar_mode_remember(oc_sidebar_modes *modes, const char *id, int expan
 const char *oc_sidebar_row_mode_id(const oc_session_tree *tree, const oc_session_roster *roster,
     unsigned int row, char *buffer, size_t capacity);
 /*
+ * A session row's identity when it was built (#30): two independent hashes
+ * of its key. The roster may be merged (reordered), shortened or reset
+ * before the user's toggles are read back; the row's entry index then names
+ * another session, its fingerprint does not. Sections keep their title in
+ * the tree and need none (both 0).
+ */
+typedef struct oc_sidebar_row_id {
+    unsigned long a;
+    unsigned long b;
+} oc_sidebar_row_id;
+
+void oc_sidebar_row_id_of(const oc_session_tree *tree, const oc_session_roster *roster,
+    unsigned int row, oc_sidebar_row_id *id);
+/*
+ * The identity of a row built with `kept`, resolved in the roster as it is
+ * now: the session with that key wherever it moved, a section by its
+ * title; NULL when the session left the roster.
+ */
+const char *oc_sidebar_row_mode_id_kept(const oc_session_tree *tree,
+    const oc_session_roster *roster, unsigned int row, const oc_sidebar_row_id *kept,
+    char *buffer, size_t capacity);
+/*
  * Whether a row of the active tree starts unfolded: the user's choice when
  * one is remembered, else every section and every session that leads to
  * the current one. Rows without children are never unfolded.
@@ -139,6 +161,10 @@ unsigned long oc_sidebar_archive_note(int failed, int loaded, const char *query)
 /* The "Weitere laden" row's text ("Load more (n of total)" when the
  * Gateway's total is known); 0 when the roster has no row for it. */
 int oc_sidebar_more_text(const oc_session_roster *roster, char *output, size_t capacity);
+/* #123: the read-only row at the end of a full list ("List full: n of
+ * total chats"), so older chats are not missing silently; 0 when the
+ * list is not full. Never shown together with the "Weitere laden" row. */
+int oc_sidebar_full_text(const oc_session_roster *roster, char *output, size_t capacity);
 
 /* --- Row painting ------------------------------------------------------- */
 
@@ -181,6 +207,11 @@ int oc_sidebar_text_top(const oc_sidebar_box *bounds, int text_height);
  * per row. Returns 0 when the row has no further visible run.
  */
 int oc_sidebar_glyph_span(int row, int *column, int x, int max_x, int *from, int *to);
+/* 1.0.22 #116: the same for the symbol of a chat whose activity rests only
+ * on the Gateway's aggregate (OC_CHAT_ACTIVITY_UNIDENTIFIED): the hourglass
+ * without sand, same size and place. */
+int oc_sidebar_glyph_span_unidentified(int row, int *column, int x, int max_x, int *from,
+    int *to);
 
 /* --- Row marks: unread, activity and automatic titles --------------------- */
 
@@ -300,5 +331,9 @@ int oc_sidebar_marks_sync_due(oc_sidebar_marks *marks, const oc_chat_outbox *out
 /* The sync changed rows (changed) and redrew the gadget (redrawn): returns
  * 1 when the proof marker follows. */
 int oc_sidebar_marks_synced(oc_sidebar_marks *marks, unsigned int changed, int redrawn);
+/* A run of chat key is known (an own WAITING run, or another client's
+ * fact): its reply may still grow (1.0.16, the stable reader position). */
+int oc_sidebar_marks_running(const oc_sidebar_marks *marks, const oc_chat_outbox *outbox,
+    const char *key);
 
 #endif

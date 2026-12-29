@@ -124,6 +124,9 @@ typedef struct oc_session_roster {
     int more;
     unsigned long next;
     unsigned long total;
+    /* #123: a first page had to cut kept later rows at the end (the list
+     * is full); they are still on the Gateway (more is then 1). */
+    int dropped;
 } oc_session_roster;
 
 void oc_session_roster_reset(oc_session_roster *roster);
@@ -138,6 +141,10 @@ void oc_session_roster_merge(
 
 /* Room and Gateway rows left for "Weitere laden". */
 int oc_session_roster_can_load_more(const oc_session_roster *roster);
+
+/* #123: the Gateway has rows that do not fit any more (the roster holds
+ * OC_SESSION_TREE_MAX_SESSIONS rows and more exist, or rows were cut). */
+int oc_session_roster_full(const oc_session_roster *roster);
 
 /*
  * Removes one row after the Gateway confirmed it left this list (archived

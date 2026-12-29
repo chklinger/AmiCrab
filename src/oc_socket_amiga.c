@@ -2,8 +2,10 @@
 #include <errno.h>
 #include <string.h>
 
+#include <dos/dos.h>
 #include <exec/libraries.h>
 #include <proto/exec.h>
+#include <proto/dos.h>
 #include <proto/socket.h>
 #include <proto/amissl.h>
 #include <proto/amisslmaster.h>
@@ -27,6 +29,32 @@ struct Library *AmiSSLMasterBase = NULL;
 struct Library *AmiSSLBase = NULL;
 struct Library *AmiSSLExtBase = NULL;
 
+/*
+ * AmiSSL's errno (AmiSSL_ErrNoPtr), one per copy of this layer (#61): the
+ * four copies run in four tasks, and the C library's `errno` is a single
+ * program-wide variable, so one task's socket error could otherwise be read
+ * (or overwritten) by another's handshake. Static, so each translation unit
+ * that includes this file has its own.
+ */
+static int oc_socket_amissl_errno = 0;
+
+/*
+ * How long a TLS handshake may wait for the peer in total (#61): measured
+ * around each wait, so a round whose data is already there costs what it
+ * takes instead of a full slice. The CPU time of SSL_connect itself (the
+ * certificate and key exchange work, many seconds on a 68030) is not
+ * charged here; the caller's predicate bounds the handshake as a whole.
+ */
+#ifndef OC_SOCKET_TLS_WAIT_MS
+#define OC_SOCKET_TLS_WAIT_MS 15000U
+#endif
+/* Backstop against a socket that keeps reporting readiness while the
+ * handshake never moves on; far above the rounds of any real handshake. */
+#ifndef OC_SOCKET_TLS_ROUNDS_MAX
+#define OC_SOCKET_TLS_ROUNDS_MAX 4000U
+#endif
+#define OC_SOCKET_TLS_SLICE_MS 100U
+
 void oc_amiga_socket_init(oc_amiga_socket *socket_state)
 {
     if (socket_state == NULL) return;
@@ -35,6 +63,11 @@ void oc_amiga_socket_init(oc_amiga_socket *socket_state)
     socket_state->amissl_open = 0;
     socket_state->tls_context = NULL;
     socket_state->tls_session = NULL;
+}
+
+int oc_amiga_socket_take_break(void)
+{
+    return (SetSignal(0UL, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) != 0UL;
 }
 
 static oc_socket_result set_nonblocking(oc_amiga_socket *socket_state, long enabled)
@@ -120,6 +153,11 @@ oc_socket_result oc_amiga_socket_connect_cancellable(
     address.sin_addr.s_addr = inet_addr((char *)host);
     if (address.sin_addr.s_addr == INADDR_NONE) {
         resolved = gethostbyname((char *)host);
+        /* gethostbyname cannot be cancelled from here (#61); bsdsocket.library
+         * ends it early only on its break mask, by default CTRL-C, which is
+         * the worker cancel signal. A cancel made meanwhile wins over the
+         * answer, also over a failed one. */
+        if (cancelled != NULL && cancelled(cancel_context)) return OC_SOCKET_CANCELLED;
         if (resolved == NULL || resolved->h_addr_list == NULL || resolved->h_addr_list[0] == NULL ||
             resolved->h_length != (long)sizeof(address.sin_addr)) return OC_SOCKET_RESOLVE_FAILED;
         memcpy(&address.sin_addr, resolved->h_addr_list[0], sizeof(address.sin_addr));
@@ -181,26 +219,25 @@ oc_socket_result oc_amiga_socket_connect(oc_amiga_socket *socket_state, const ch
     return oc_amiga_socket_connect_cancellable(socket_state, host, port, NULL, NULL);
 }
 
-oc_socket_result oc_amiga_socket_enable_tls(
+/*
+ * The TLS handshake on a connected socket. verify_peer 0: no CA check (the
+ * caller compares the exact certificate pin afterwards); 1 (0.9.38, the
+ * online update's GitHub source): the chain must verify against AmiSSL's
+ * CA store and the certificate must name `host`.
+ */
+static oc_socket_result tls_handshake(
     oc_amiga_socket *socket_state,
     const char *host,
-    const char *fingerprint,
+    int verify_peer,
     oc_socket_cancel_fn cancelled,
     void *cancel_context)
 {
-    unsigned char expected[OC_TLS_SHA256_BYTES];
-    unsigned char actual[EVP_MAX_MD_SIZE];
-    unsigned int actual_length;
     SSL_CTX *context;
     SSL *session;
-    X509 *certificate;
     unsigned int waited_ms;
+    unsigned int rounds;
     long blocking;
     int connected;
-    if (socket_state == NULL || socket_state->descriptor < 0L || host == NULL ||
-        host[0] == '\0' || socket_state->amissl_open ||
-        !oc_tls_fingerprint_parse(fingerprint, expected))
-        return OC_SOCKET_TLS_FINGERPRINT_INVALID;
     AmiSSLMasterBase = OpenLibrary("amisslmaster.library", AMISSLMASTER_MIN_VERSION);
     if (AmiSSLMasterBase == NULL) return OC_SOCKET_TLS_UNAVAILABLE;
     if (OpenAmiSSLTags(AMISSL_CURRENT_VERSION,
@@ -208,7 +245,7 @@ oc_socket_result oc_amiga_socket_enable_tls(
             AmiSSL_GetAmiSSLBase, &AmiSSLBase,
             AmiSSL_GetAmiSSLExtBase, &AmiSSLExtBase,
             AmiSSL_SocketBase, SocketBase,
-            AmiSSL_ErrNoPtr, &errno,
+            AmiSSL_ErrNoPtr, &oc_socket_amissl_errno,
             TAG_DONE) != 0) {
         CloseLibrary(AmiSSLMasterBase);
         AmiSSLMasterBase = NULL;
@@ -220,9 +257,15 @@ oc_socket_result oc_amiga_socket_enable_tls(
     context = SSL_CTX_new(TLS_client_method());
     if (context == NULL) return OC_SOCKET_TLS_HANDSHAKE_FAILED;
     socket_state->tls_context = context;
-    /* Trust comes from the exact certificate pin, not from a CA store; the
-     * handshake still proves possession of the pinned certificate's key. */
-    SSL_CTX_set_verify(context, SSL_VERIFY_NONE, NULL);
+    if (verify_peer) {
+        /* AmiSSL's own CA store (AmiSSL:Certs); an empty store fails. */
+        SSL_CTX_set_verify(context, SSL_VERIFY_PEER, NULL);
+        if (SSL_CTX_set_default_verify_paths(context) != 1) return OC_SOCKET_TLS_CERTIFICATE_UNTRUSTED;
+    } else {
+        /* Trust comes from the exact certificate pin, not from a CA store; the
+         * handshake still proves possession of the pinned certificate's key. */
+        SSL_CTX_set_verify(context, SSL_VERIFY_NONE, NULL);
+    }
     if (SSL_CTX_set_min_proto_version(context, TLS1_2_VERSION) != 1)
         return OC_SOCKET_TLS_HANDSHAKE_FAILED;
     session = SSL_new(context);
@@ -231,14 +274,19 @@ oc_socket_result oc_amiga_socket_enable_tls(
     if (SSL_set_fd(session, (int)socket_state->descriptor) != 1 ||
         SSL_set_tlsext_host_name(session, host) != 1)
         return OC_SOCKET_TLS_HANDSHAKE_FAILED;
+    if (verify_peer && SSL_set1_host(session, host) != 1) return OC_SOCKET_TLS_HANDSHAKE_FAILED;
     if (set_nonblocking(socket_state, 1L) != OC_SOCKET_OK)
         return OC_SOCKET_TLS_HANDSHAKE_FAILED;
     connected = 0;
     waited_ms = 0U;
-    while (waited_ms < 15000U) {
+    rounds = 0U;
+    while (waited_ms < OC_SOCKET_TLS_WAIT_MS && rounds < OC_SOCKET_TLS_ROUNDS_MAX) {
         int result;
         int ssl_error;
         oc_socket_result waited;
+        unsigned long before;
+        unsigned long spent;
+        rounds++;
         if (cancelled != NULL && cancelled(cancel_context)) {
             (void)set_nonblocking(socket_state, 0L);
             return OC_SOCKET_CANCELLED;
@@ -247,28 +295,72 @@ oc_socket_result oc_amiga_socket_enable_tls(
         if (result == 1) { connected = 1; break; }
         ssl_error = SSL_get_error(session, result);
         if (ssl_error != SSL_ERROR_WANT_READ && ssl_error != SSL_ERROR_WANT_WRITE) break;
+        before = oc_amiga_socket_clock_ms();
         waited = wait_socket(socket_state, ssl_error == SSL_ERROR_WANT_WRITE,
-            100U, cancelled, cancel_context);
+            OC_SOCKET_TLS_SLICE_MS, cancelled, cancel_context);
         if (waited == OC_SOCKET_CANCELLED) {
             (void)set_nonblocking(socket_state, 0L);
             return waited;
         }
         if (waited != OC_SOCKET_OK && waited != OC_SOCKET_TIMEOUT) break;
-        waited_ms += 100U;
+        spent = oc_amiga_socket_clock_ms() - before;
+        /* A slice that ran out waited all of it; a clock set meanwhile (a
+         * step back reads as a huge difference) counts as one slice. */
+        if (waited == OC_SOCKET_TIMEOUT || spent > (unsigned long)OC_SOCKET_TLS_SLICE_MS)
+            spent = (unsigned long)OC_SOCKET_TLS_SLICE_MS;
+        waited_ms += (unsigned int)spent;
     }
     blocking = 0L;
-    if (set_nonblocking(socket_state, blocking) != OC_SOCKET_OK || !connected)
-        return connected ? OC_SOCKET_IO_FAILED : OC_SOCKET_TLS_HANDSHAKE_FAILED;
-    certificate = SSL_get1_peer_certificate(session);
+    if (set_nonblocking(socket_state, blocking) != OC_SOCKET_OK) return OC_SOCKET_IO_FAILED;
+    if (!connected) {
+        if (verify_peer && SSL_get_verify_result(session) != X509_V_OK) return OC_SOCKET_TLS_CERTIFICATE_UNTRUSTED;
+        return OC_SOCKET_TLS_HANDSHAKE_FAILED;
+    }
+    if (verify_peer && SSL_get_verify_result(session) != X509_V_OK) return OC_SOCKET_TLS_CERTIFICATE_UNTRUSTED;
+    return OC_SOCKET_OK;
+}
+
+oc_socket_result oc_amiga_socket_enable_tls(
+    oc_amiga_socket *socket_state,
+    const char *host,
+    const char *fingerprint,
+    oc_socket_cancel_fn cancelled,
+    void *cancel_context)
+{
+    unsigned char expected[OC_TLS_SHA256_BYTES];
+    unsigned char actual[EVP_MAX_MD_SIZE];
+    unsigned int actual_length;
+    X509 *certificate;
+    oc_socket_result result;
+    int ok;
+    if (socket_state == NULL || socket_state->descriptor < 0L || host == NULL ||
+        host[0] == '\0' || socket_state->amissl_open ||
+        !oc_tls_fingerprint_parse(fingerprint, expected))
+        return OC_SOCKET_TLS_FINGERPRINT_INVALID;
+    result = tls_handshake(socket_state, host, 0, cancelled, cancel_context);
+    if (result != OC_SOCKET_OK) return result;
+    certificate = SSL_get1_peer_certificate((SSL *)socket_state->tls_session);
     if (certificate == NULL) return OC_SOCKET_TLS_CERTIFICATE_MISSING;
     actual_length = 0U;
-    connected = X509_digest(certificate, EVP_sha256(), actual, &actual_length) == 1;
+    ok = X509_digest(certificate, EVP_sha256(), actual, &actual_length) == 1;
     X509_free(certificate);
-    if (!connected || actual_length != OC_TLS_SHA256_BYTES)
+    if (!ok || actual_length != OC_TLS_SHA256_BYTES)
         return OC_SOCKET_TLS_CERTIFICATE_MISSING;
     if (memcmp(actual, expected, OC_TLS_SHA256_BYTES) != 0)
         return OC_SOCKET_TLS_FINGERPRINT_MISMATCH;
     return OC_SOCKET_OK;
+}
+
+oc_socket_result oc_amiga_socket_enable_tls_verified(
+    oc_amiga_socket *socket_state,
+    const char *host,
+    oc_socket_cancel_fn cancelled,
+    void *cancel_context)
+{
+    if (socket_state == NULL || socket_state->descriptor < 0L || host == NULL || host[0] == '\0' ||
+        socket_state->amissl_open)
+        return OC_SOCKET_INVALID_ARGUMENT;
+    return tls_handshake(socket_state, host, 1, cancelled, cancel_context);
 }
 
 static oc_socket_result tls_send_all(
@@ -541,4 +633,16 @@ void oc_amiga_socket_close(oc_amiga_socket *socket_state)
     if (socket_state->library_open && SocketBase != NULL) CloseLibrary(SocketBase);
     SocketBase = NULL;
     socket_state->library_open = 0;
+}
+
+unsigned long oc_amiga_socket_clock_ms(void)
+{
+    struct DateStamp stamp;
+    unsigned long ms;
+    DateStamp(&stamp);
+    /* Wraps modulo 2^32 consistently, so differences stay right. */
+    ms = (unsigned long)stamp.ds_Days * 86400000UL;
+    ms += (unsigned long)stamp.ds_Minute * 60000UL;
+    ms += (unsigned long)stamp.ds_Tick * (1000UL / TICKS_PER_SECOND);
+    return ms;
 }

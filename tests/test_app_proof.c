@@ -6,6 +6,8 @@
 #include "openclaw/oc_popup.h"
 #include "openclaw/oc_text.h"
 
+#include "oc_test_tmpfile.h"
+
 /*
  * Characterization of the chat window's proof hook texts, as
  * log_view_locked, log_composer, sidebar_log_text, write_sidebar_geometry,
@@ -35,7 +37,7 @@ static char written[8192];
 static FILE *start(void)
 {
     FILE *file;
-    file = tmpfile();
+    file = oc_test_tmpfile();
     CHECK(file != NULL);
     return file;
 }
@@ -71,7 +73,7 @@ static const char *format(const char *pattern, ...)
     FILE *file;
     size_t used;
     formatted[0] = '\0';
-    file = tmpfile();
+    file = oc_test_tmpfile();
     if (file == NULL) return formatted;
     va_start(arguments, pattern);
     (void)vfprintf(file, pattern, arguments);
@@ -110,11 +112,17 @@ static void test_view(void)
     report.boxes[3] = box("nodeled", 200L, 420L, 18L, 14L);
     report.boxes[4] = box("send", 220L, 420L, 120L, 14L);
     report.boxes[5] = box("search", 10L, 30L, 180L, 14L);
+    report.boxes[6] = box("shot", 560L, 400L, 90L, 14L);
+    report.boxes[7] = box("attachremove", 650L, 400L, 60L, 14L);
+    report.boxes[8] = box("strip", 200L, 400L, 350L, 22L);
+    report.boxes[10] = box("slot2", 231L, 401L, 26L, 20L);
     report.has_font = 1;
     report.font_height = 8U;
     report.close_left = 20L;
     report.close_top = -2L;
     report.border_top = 11L;
+    report.window_width = 640L;
+    report.window_height = 400L;
     report.edits = 1UL;
     report.replacements = 2UL;
     report.live_events = 3UL;
@@ -142,7 +150,12 @@ static void test_view(void)
         "nodeled 200 420 18 14\n"
         "send 220 420 120 14\n"
         "search 10 30 180 14\n"
+        "shot 560 400 90 14\n"
+        "attachremove 650 400 60 14\n"
+        "strip 200 400 350 22\n"
+        "slot2 231 401 26 20\n"
         "close 20 -2 14 11\n"
+        "window 20 -2 640 400\n"
         "edits 1 2\n"
         "live 3 4\n"
         "paints 5 6\n"
@@ -150,7 +163,26 @@ static void test_view(void)
         "deferred 12 13\n"
         "status 14\n"
         "statustext Ready.\n"
-        "jobs 15\n");
+        "jobs 15\n"
+        "reply pin - read 0 news 0 arrow 0\n");
+    /* A held reply with the down arrow drawn (0.9.40). */
+    report.pin = 1;
+    report.pin_line = 33UL;
+    report.news = 1;
+    report.arrow = 1;
+    report.arrow_box.name = "arrow";
+    report.arrow_box.left = 686L;
+    report.arrow_box.top = 322L;
+    report.arrow_box.width = 9L;
+    report.arrow_box.height = 8L;
+    file = start();
+    if (file != NULL) oc_app_proof_view_geometry(file, &report);
+    finish(file);
+    CHECK(strstr(written, "jobs 15\nreply pin 33 read 0 news 1 arrow 1\n"
+        "arrow 686 322 9 8\n") != NULL);
+    report.pin = 0;
+    report.news = 0;
+    report.arrow = 0;
     /* Without the painter's box: the gadget box and no font line. */
     report.has_font = 0;
     report.status_text = NULL;
@@ -171,6 +203,24 @@ static void test_view(void)
         "user first=30 total=40 visible=10 bottom=1 follow=1\n"
         "gadget first=0 total=5 visible=10 bottom=1 follow=0\n"
         "older first=3 total=40 visible=10 bottom=0 follow=0\n");
+    /* The top rows' text after a view line (1.0.16). */
+    report.first = 12UL;
+    report.hold = 1;
+    report.reply_open = 1;
+    report.top_text = "Assistent (laufend):\nIch|x";
+    report.top_length = 20U;
+    report.next_text = "Ich sehe|mir \035das an und lese die Dateien und noch mehr Text dahinter";
+    report.next_length = strlen(report.next_text);
+    file = start();
+    if (file != NULL) oc_app_proof_view_top(file, &report);
+    EXPECT(file, "top first=12 hold=1 reply=1 |Assistent (laufend):|Ich sehe.mir .das an und lese die Dateie|\n");
+    report.top_text = NULL;
+    report.next_text = NULL;
+    report.hold = 0;
+    report.reply_open = 0;
+    file = start();
+    if (file != NULL) oc_app_proof_view_top(file, &report);
+    EXPECT(file, "top first=12 hold=0 reply=0 |||\n");
     {
         unsigned long view[5];
         view[0] = 1UL;
@@ -182,6 +232,37 @@ static void test_view(void)
         if (file != NULL) oc_app_proof_composer_line(file, view, 5UL, 6UL);
         EXPECT(file, "composer x=1 y=2 first=0 entries=3 visible=4 layouts=5 refreshes=6\n");
     }
+}
+
+static void test_composer_trace(void)
+{
+    FILE *file;
+    unsigned long view[5];
+    view[0] = 12UL;
+    view[1] = 2UL;
+    view[2] = 5UL;
+    view[3] = 13UL;
+    view[4] = 5UL;
+    file = start();
+    if (file != NULL) {
+        oc_app_proof_composer_trace_start(file, 100UL, "0.9.34", 47U, 69U, 13U, 465L, 73L);
+        oc_app_proof_composer_trace(file, 101UL, "look", view, OC_APP_TRACE_ALL);
+        /* A notification carries only what changed. */
+        oc_app_proof_composer_trace(file, 102UL, "notify", view, OC_APP_TRACE_X | OC_APP_TRACE_FIRST);
+        oc_app_proof_composer_trace(file, 103UL, "notify", view, 0U);
+        oc_app_proof_composer_trace_point(file, 104UL, "press", 40L, 9L);
+        oc_app_proof_composer_trace(file, 105UL, "resync-before", view, OC_APP_TRACE_ALL);
+    }
+    EXPECT(file,
+        "100 start app=0.9.34 gadget=47.69 font=13 box=465x73\n"
+        "101 look x=12 y=2 first=5 entries=13 visible=5\n"
+        "102 notify x=12 y=- first=5 entries=- visible=-\n"
+        "103 notify x=- y=- first=- entries=- visible=-\n"
+        "104 press 40 9\n"
+        "105 resync-before x=12 y=2 first=5 entries=13 visible=5\n");
+    file = start();
+    if (file != NULL) oc_app_proof_composer_trace_start(file, 0UL, NULL, 0U, 0U, 0U, 0L, 0L);
+    EXPECT(file, "0 start app= gadget=0.0 font=0 box=0x0\n");
 }
 
 static void test_sidebar(void)
@@ -425,6 +506,7 @@ static void test_locale_screen(void)
 
 int main(void)
 {
+    test_composer_trace();
     test_view();
     test_sidebar();
     test_roster_unread();

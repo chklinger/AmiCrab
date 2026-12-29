@@ -9,10 +9,11 @@
  * pump_outbox, pump_aborts, abort_pressed, send_done, abort_done,
  * note_link_drops, send_status_text and make_client_run_id in
  * src/openclaw_app.c decided them inline up to 0.9.18. Pinned on purpose:
- * a released run is popped even when its ABORT cannot start; a released
- * run without a Gateway run id is not remembered; released runs are
- * posted last-in first-out; Abbrechen on a SENDING message only acts when
- * that message is the running SEND.
+ * a released run without a run id is not remembered; Abbrechen on a
+ * SENDING message only acts when that message is the running SEND. Since
+ * #71 a released run is never lost: first in line again when its ABORT
+ * cannot start, posted oldest first, a release without room for its
+ * forget is refused, and no SEND starts while forgets are pending.
  */
 
 static unsigned int failures;
@@ -343,11 +344,277 @@ static void test_abort_plan(void)
     CHECK(oc_chat_send_abort_plan(&send, &input, &own) == OC_CHAT_ABORT_NONE);
     input.open_key = "agent:main:a";
 
-    /* UNCERTAIN and HELD. */
+    /* UNCERTAIN: the explicit release. */
     send.outbox.entries[slot].state = OC_CHAT_OUTBOX_UNCERTAIN;
     CHECK(oc_chat_send_abort_plan(&send, &input, &own) == OC_CHAT_ABORT_RELEASE);
+    /* #122: HELD is not running; Abbrechen leaves it (and the composer)
+     * alone and only stops a running command. */
     send.outbox.entries[slot].state = OC_CHAT_OUTBOX_HELD;
-    CHECK(oc_chat_send_abort_plan(&send, &input, &own) == OC_CHAT_ABORT_HELD);
+    CHECK(oc_chat_send_abort_plan(&send, &input, &own) == OC_CHAT_ABORT_NONE);
+    input.session_running = 1;
+    input.command_active = 1;
+    CHECK(oc_chat_send_abort_plan(&send, &input, &own) == OC_CHAT_ABORT_COMMAND);
+    CHECK(send.outbox.entries[slot].state == OC_CHAT_OUTBOX_HELD);
+    CHECK(oc_chat_send_unsent_pick(&send, "agent:main:a", &own) && own == slot);
+    CHECK(!oc_chat_send_unsent_pick(&send, "agent:main:b", &own));
+    /* Held is not running: Abbrechen is not enabled for it alone. */
+    CHECK(!oc_chat_send_own_running(&send, "agent:main:a"));
+    send.outbox.entries[slot].state = OC_CHAT_OUTBOX_WAITING;
+    CHECK(oc_chat_send_own_running(&send, "agent:main:a"));
+    CHECK(!oc_chat_send_own_running(&send, "agent:main:b"));
+    send.outbox.entries[slot].state = OC_CHAT_OUTBOX_UNCERTAIN;
+    CHECK(oc_chat_send_own_running(&send, "agent:main:a"));
+}
+
+/*
+ * #122: several messages of one chat under way. Abbrechen stops what runs
+ * (the oldest acknowledged run), a second press does not reach for the
+ * next one, and the status names what runs first.
+ */
+static void test_abort_plan_several(void)
+{
+    oc_chat_send send;
+    oc_chat_abort_input input;
+    unsigned int first;
+    unsigned int second;
+    unsigned int third;
+    unsigned int own;
+    char text[160];
+    oc_chat_send_init(&send);
+    input = abort_input("agent:main:a");
+    input.session_running = 1;
+    first = enqueue(&send, "agent:main:a", "eins");
+    CHECK(oc_chat_send_begin(&send, first, "run-1", 1UL));
+    CHECK(oc_chat_send_take(&send, &own));
+    (void)oc_chat_send_finished(&send, first, OC_CHAT_SEND_RESULT_ACCEPTED, "", 1UL);
+    /* The Nachtrag goes out while the reply runs. */
+    second = enqueue(&send, "agent:main:a", "Nachtrag");
+    CHECK(oc_chat_send_next(&send, 2UL, &own) && own == second);
+    CHECK(oc_chat_send_begin(&send, second, "run-2", 2UL));
+    input.command_active = 1;
+    input.command_is_send_or_abort = 1;
+    CHECK(oc_chat_send_status(&send, "agent:main:a", text, sizeof(text)) == 1);
+    /* What is written now speaks first. */
+    CHECK(strcmp(text, oc_text(MSG_SENDING)) == 0);
+    /* The running reply first, not the Nachtrag being written. */
+    CHECK(oc_chat_send_abort_plan(&send, &input, &own) == OC_CHAT_ABORT_REPLY && own == first);
+    oc_chat_send_request_abort(&send, first);
+    CHECK(oc_chat_send_abort_plan(&send, &input, &own) == OC_CHAT_ABORT_OWN_NOTHING && own == first);
+    CHECK(oc_chat_send_take(&send, &own));
+    (void)oc_chat_send_finished(&send, second, OC_CHAT_SEND_RESULT_ACCEPTED, "", 3UL);
+    input.command_active = 0;
+    input.command_is_send_or_abort = 0;
+    /* A refresh now would hide the Nachtrag's own entry. */
+    CHECK(!oc_chat_send_refresh_now(&send, "agent:main:a"));
+    CHECK(oc_chat_send_refresh_now(&send, "agent:main:b"));
+    /* Still the first run's abort under way: the Nachtrag is not touched. */
+    CHECK(oc_chat_send_abort_plan(&send, &input, &own) == OC_CHAT_ABORT_OWN_NOTHING);
+    CHECK(send.outbox.entries[second].abort_requested == 0);
+    /* The first ended: now the Nachtrag's run is what runs. */
+    CHECK(oc_chat_outbox_run_event(&send.outbox, "agent:main:a", "run-1", OC_CHAT_RUN_EVENT_ABORTED, 4UL,
+        NULL) == OC_CHAT_OUTBOX_ENDED);
+    CHECK(oc_chat_send_abort_plan(&send, &input, &own) == OC_CHAT_ABORT_REPLY && own == second);
+    /* An unclear older message comes after the running reply. */
+    third = enqueue(&send, "agent:main:a", "drei");
+    CHECK(oc_chat_send_begin(&send, third, "run-3", 5UL));
+    CHECK(oc_chat_send_take(&send, &own));
+    (void)oc_chat_send_finished(&send, third, OC_CHAT_SEND_RESULT_UNCERTAIN, "", 5UL);
+    CHECK(oc_chat_send_abort_plan(&send, &input, &own) == OC_CHAT_ABORT_REPLY && own == second);
+    CHECK(oc_chat_send_status(&send, "agent:main:a", text, sizeof(text)) == 1);
+    CHECK(strcmp(text, "Message delivered - waiting for the reply") == 0);
+    CHECK(oc_chat_outbox_run_event(&send.outbox, "agent:main:a", "run-2", OC_CHAT_RUN_EVENT_FINAL, 6UL,
+        NULL) == OC_CHAT_OUTBOX_ENDED);
+    /* The first run's refresh would have waited for the Nachtrag; with
+     * only the unclear "drei" left it may come. */
+    CHECK(oc_chat_send_refresh_now(&send, "agent:main:a"));
+    CHECK(oc_chat_send_abort_plan(&send, &input, &own) == OC_CHAT_ABORT_RELEASE && own == third);
+    CHECK(oc_chat_send_release(&send, "agent:main:a"));
+    CHECK(oc_chat_outbox_used(&send.outbox) == 0U);
+    CHECK(oc_chat_send_abort_plan(&send, &input, &own) == OC_CHAT_ABORT_NONE);
+}
+
+/*
+ * #71: the worker's run table has OC_CHAT_OUTBOX_CAPACITY places and
+ * forgets a run only at its end or on the window's forget (chat.abort of
+ * a released run, dropped from the table as that ABORT starts:
+ * begin_command in src/oc_chat_amiga.c). Up to 1.0.23 three paths left a
+ * place taken that nobody could free until a restart: a forget whose
+ * ABORT could not start, a release beyond OC_CHAT_OUTBOX_CAPACITY pending
+ * forgets, and so also a message whose SEND was cancelled while waiting
+ * for its ACK without the chat.abort going out (its run stays in the
+ * table and only the release's forget can free it). These tests drive the
+ * window's module together with a run table standing in for the worker.
+ */
+
+/* The worker side: what pump_aborts + begin_command do with one ABORT. */
+static int pump_one_abort(oc_chat_send *send, oc_chat_run_table *runs, int starts)
+{
+    oc_chat_abort_request request;
+    if (!oc_chat_send_next_abort(send, &request)) return 0;
+    if (!starts) {
+        oc_chat_send_abort_not_started(send, &request);
+        return 1;
+    }
+    if (request.forget)
+        oc_chat_run_table_remove(runs, oc_chat_run_table_find(runs, request.session_key,
+            request.run_id));
+    oc_chat_send_abort_finished(send, 1);
+    return 1;
+}
+
+/* SEND of a new message of key as run; the worker registers it. */
+static unsigned int send_run(oc_chat_send *send, oc_chat_run_table *runs, const char *key,
+    const char *run, oc_chat_send_result result)
+{
+    unsigned int slot;
+    unsigned int own;
+    slot = enqueue(send, key, "x");
+    CHECK(oc_chat_send_next(send, 1UL, &own) && own == slot);
+    CHECK(oc_chat_send_begin(send, slot, run, 1UL));
+    CHECK(oc_chat_run_table_add(runs, key, run, "1"));
+    if (result == OC_CHAT_SEND_RESULT_ACCEPTED)
+        oc_chat_run_table_answered(runs, oc_chat_run_table_find(runs, key, run), "");
+    CHECK(oc_chat_send_take(send, &own) && own == slot);
+    (void)oc_chat_send_finished(send, slot, result, run, 1UL);
+    return slot;
+}
+
+static void make_run(char *run, const char *prefix, unsigned int n)
+{
+    size_t length;
+    strcpy(run, prefix);
+    length = strlen(run);
+    run[length++] = (char)('a' + (int)(n / 26U % 26U));
+    run[length++] = (char)('a' + (int)(n % 26U));
+    run[length] = '\0';
+}
+
+static void test_71_run_places(void)
+{
+    oc_chat_send send;
+    oc_chat_run_table runs;
+    unsigned int i;
+    unsigned int own;
+    unsigned int pumps;
+    oc_chat_abort_request request;
+    char run[24];
+    oc_chat_send_init(&send);
+    oc_chat_run_table_init(&runs);
+    /* Eight runs: four per chat in two chats (#122 makes this reachable
+     * with one chat's follow-ups). */
+    for (i = 0U; i < OC_CHAT_OUTBOX_CAPACITY; i++) {
+        make_run(run, "run-", i);
+        (void)send_run(&send, &runs, i < 4U ? "agent:main:a" : "agent:main:b", run,
+            OC_CHAT_SEND_RESULT_ACCEPTED);
+    }
+    CHECK(oc_chat_run_table_count(&runs) == OC_CHAT_OUTBOX_CAPACITY);
+    CHECK(oc_chat_outbox_enqueue(&send.outbox, "agent:main:c", "neun", 1UL, &own) == OC_CHAT_OUTBOX_FULL);
+    /* Link lost: uncertain, the worker keeps all entries. */
+    CHECK(oc_chat_send_link_drops(&send, 1UL, 2UL));
+    for (i = 0U; i < 4U; i++) CHECK(oc_chat_send_release(&send, "agent:main:a"));
+    CHECK(send.forget_count == 4U);
+    /* The first forget's ABORT cannot start: it stays queued. */
+    CHECK(pump_one_abort(&send, &runs, 0));
+    CHECK(send.forget_count == 4U);
+    /* A new message waits until every forget is out. */
+    own = enqueue(&send, "agent:main:a", "neu");
+    CHECK(oc_chat_send_next(&send, 3UL, &i) == 0);
+    while (pump_one_abort(&send, &runs, 1)) continue;
+    /* All four places are free again; chat B's runs were not touched. */
+    CHECK(oc_chat_run_table_count(&runs) == 4U);
+    for (i = 4U; i < OC_CHAT_OUTBOX_CAPACITY; i++) {
+        make_run(run, "run-", i);
+        CHECK(oc_chat_run_table_find(&runs, "agent:main:b", run) >= 0);
+    }
+    CHECK(oc_chat_send_next(&send, 3UL, &i) == 1 && i == own);
+    (void)oc_chat_outbox_discard(&send.outbox, own);
+    /* As many new runs as the window has places, all accepted. */
+    for (i = 0U; i < 4U; i++) {
+        make_run(run, "new-", i);
+        (void)send_run(&send, &runs, "agent:main:a", run, OC_CHAT_SEND_RESULT_ACCEPTED);
+    }
+    CHECK(oc_chat_run_table_count(&runs) == OC_CHAT_OUTBOX_CAPACITY);
+    CHECK(oc_chat_outbox_used(&send.outbox) == OC_CHAT_OUTBOX_CAPACITY);
+
+    /* An active run of the same chat stays: only the released one goes. */
+    oc_chat_send_init(&send);
+    oc_chat_run_table_init(&runs);
+    (void)send_run(&send, &runs, "agent:main:a", "run-old", OC_CHAT_SEND_RESULT_ACCEPTED);
+    CHECK(oc_chat_send_link_drops(&send, 1UL, 2UL));
+    own = send_run(&send, &runs, "agent:main:a", "run-new", OC_CHAT_SEND_RESULT_ACCEPTED);
+    CHECK(oc_chat_send_release(&send, "agent:main:a"));
+    CHECK(send.forget_count == 1U && strcmp(send.forget_run[0], "run-old") == 0);
+    while (pump_one_abort(&send, &runs, 1)) continue;
+    CHECK(oc_chat_run_table_count(&runs) == 1U);
+    CHECK(oc_chat_run_table_find(&runs, "agent:main:a", "run-new") >= 0);
+    CHECK(send.outbox.entries[own].state == OC_CHAT_OUTBOX_WAITING);
+    CHECK(oc_chat_send_release(&send, "agent:main:a") == 0);
+
+    /* Many more than eight releases over many cycles, every third forget
+     * failing to start once: no place leaks, nothing is sent twice, and
+     * the queue always drains in a bounded number of steps. */
+    oc_chat_send_init(&send);
+    oc_chat_run_table_init(&runs);
+    pumps = 0U;
+    for (own = 0U; own < 20U; own++) {
+        unsigned int steps;
+        for (i = 0U; i < OC_CHAT_OUTBOX_CAPACITY; i++) {
+            make_run(run, "c-", own * OC_CHAT_OUTBOX_CAPACITY + i);
+            (void)send_run(&send, &runs, (i & 1U) ? "agent:main:a" : "agent:main:b", run,
+                i == 0U ? OC_CHAT_SEND_RESULT_UNCERTAIN : OC_CHAT_SEND_RESULT_ACCEPTED);
+        }
+        CHECK(oc_chat_run_table_count(&runs) == OC_CHAT_OUTBOX_CAPACITY);
+        CHECK(oc_chat_send_link_drops(&send, (unsigned long)own + 1UL, 2UL));
+        for (i = 0U; i < OC_CHAT_OUTBOX_CAPACITY; i++)
+            CHECK(oc_chat_send_release(&send, (i & 1U) ? "agent:main:a" : "agent:main:b"));
+        CHECK(oc_chat_outbox_used(&send.outbox) == 0U);
+        CHECK(send.forget_count == OC_CHAT_OUTBOX_CAPACITY);
+        steps = 0U;
+        while (send.forget_count != 0U && steps < 4U * OC_CHAT_OUTBOX_CAPACITY) {
+            int starts;
+            starts = (pumps % 3U) != 0U;
+            pumps++;
+            steps++;
+            CHECK(pump_one_abort(&send, &runs, starts));
+            CHECK(oc_chat_send_next(&send, 5UL, &i) == 0);
+        }
+        CHECK(send.forget_count == 0U);
+        CHECK(oc_chat_run_table_count(&runs) == 0U);
+        CHECK(oc_chat_send_next_abort(&send, &request) == 0);
+        CHECK(oc_chat_send_pending(&send) == 0);
+    }
+
+    /* Abbrechen while waiting for the ACK. The chat.abort went out: the
+     * worker drops the run, the message ends, nothing to forget. */
+    oc_chat_send_init(&send);
+    oc_chat_run_table_init(&runs);
+    own = enqueue(&send, "agent:main:a", "x");
+    CHECK(oc_chat_send_next(&send, 1UL, &i) && i == own);
+    CHECK(oc_chat_send_begin(&send, own, "amiga-1-2-1", 1UL));
+    CHECK(oc_chat_run_table_add(&runs, "agent:main:a", "amiga-1-2-1", "7"));
+    oc_chat_run_table_remove(&runs, oc_chat_run_table_find(&runs, "agent:main:a", "amiga-1-2-1"));
+    CHECK(oc_chat_send_take(&send, &i));
+    CHECK(oc_chat_send_finished(&send, own, OC_CHAT_SEND_RESULT_CANCELLED, "amiga-1-2-1", 2UL) ==
+        OC_CHAT_OUTBOX_FREE);
+    CHECK(send.forget_count == 0U && oc_chat_run_table_count(&runs) == 0U);
+    /* It could not go out (link gone): the run stays in the table and the
+     * message unclear with its client run id; the release frees both. */
+    own = enqueue(&send, "agent:main:a", "y");
+    CHECK(oc_chat_send_next(&send, 3UL, &i) && i == own);
+    CHECK(oc_chat_send_begin(&send, own, "amiga-1-2-2", 3UL));
+    CHECK(oc_chat_run_table_add(&runs, "agent:main:a", "amiga-1-2-2", "8"));
+    CHECK(oc_chat_send_take(&send, &i));
+    CHECK(oc_chat_send_finished(&send, own, OC_CHAT_SEND_RESULT_UNCERTAIN, "amiga-1-2-2", 4UL) ==
+        OC_CHAT_OUTBOX_UNCERTAIN);
+    CHECK(send.outbox.entries[own].reason == OC_CHAT_OUTBOX_REASON_NO_ACK);
+    CHECK(oc_chat_send_release(&send, "agent:main:a"));
+    CHECK(send.forget_count == 1U && strcmp(send.forget_run[0], "amiga-1-2-2") == 0);
+    CHECK(pump_one_abort(&send, &runs, 0));
+    CHECK(pump_one_abort(&send, &runs, 1));
+    CHECK(oc_chat_run_table_count(&runs) == 0U);
+    CHECK(oc_chat_send_pending(&send) == 0);
+    /* Released, never resent. */
+    CHECK(oc_chat_send_next(&send, 20UL, &i) == 0);
 }
 
 /*
@@ -552,22 +819,32 @@ static void test_release_and_aborts(void)
     CHECK(send.forget_count == 1U);
     CHECK(oc_chat_send_pending(&send) == 1);
 
-    /* A requested reply abort waits behind the released run. */
+    /* A requested reply abort waits behind the released run. While a
+     * forget is pending no message is sent (#71). */
     oc_chat_send_request_abort(&send, c);
-    a = waiting(&send, "agent:main:d", "run-d");
+    a = enqueue(&send, "agent:main:d", "hi");
+    CHECK(oc_chat_send_next(&send, 2UL, &i) == 0);
     send.outbox.entries[a].state = OC_CHAT_OUTBOX_UNCERTAIN;
+    strcpy(send.outbox.entries[a].run_id, "run-d");
     CHECK(oc_chat_send_release(&send, "agent:main:d") == 1);
     CHECK(send.forget_count == 2U);
-    /* Released runs: last in, first out; popped for good. */
+    /* Released runs: oldest first. */
     CHECK(oc_chat_send_next_abort(&send, &request) == 1);
     CHECK(request.forget == 1 && request.slot == -1);
-    CHECK(strcmp(request.session_key, "agent:main:d") == 0);
-    CHECK(strcmp(request.run_id, "run-d") == 0);
+    CHECK(strcmp(request.session_key, "agent:main:a") == 0);
+    CHECK(strcmp(request.run_id, "run-a") == 0);
     CHECK(send.abort_slot == -1);
-    oc_chat_send_abort_not_started(&send, &request);
     CHECK(send.forget_count == 1U);
+    /* Not started: first in line again, nothing lost (#71). */
+    oc_chat_send_abort_not_started(&send, &request);
+    CHECK(send.forget_count == 2U);
+    CHECK(strcmp(send.forget_run[0], "run-a") == 0);
+    CHECK(strcmp(send.forget_run[1], "run-d") == 0);
     CHECK(oc_chat_send_next_abort(&send, &request) == 1);
     CHECK(strcmp(request.run_id, "run-a") == 0);
+    CHECK(oc_chat_send_next_abort(&send, &request) == 1);
+    CHECK(strcmp(request.session_key, "agent:main:d") == 0);
+    CHECK(strcmp(request.run_id, "run-d") == 0);
     CHECK(send.forget_count == 0U);
     /* Then the reply abort, marked as posted. */
     CHECK(oc_chat_send_next_abort(&send, &request) == 1);
@@ -600,16 +877,39 @@ static void test_release_and_aborts(void)
     oc_chat_send_abort_finished(&send, 0);
     CHECK(send.outbox.entries[c].abort_requested == 2);
 
-    /* At most one remembered release per outbox slot. */
+    /* No room for another forget: the release is refused and the message
+     * stays unclear (#71: up to 1.0.23 it was released and its forget
+     * dropped). Once a forget is out it can be released. */
     oc_chat_send_init(&send);
+    a = waiting(&send, "agent:main:x", "run-x");
+    send.outbox.entries[a].state = OC_CHAT_OUTBOX_UNCERTAIN;
+    for (i = 0U; i < OC_CHAT_OUTBOX_CAPACITY; i++) {
+        strcpy(send.forget_key[i], "agent:main:y");
+        strcpy(send.forget_run[i], "run-0");
+        send.forget_run[i][4] = (char)('0' + (int)i);
+    }
     send.forget_count = OC_CHAT_OUTBOX_CAPACITY;
+    CHECK(oc_chat_send_release(&send, "agent:main:x") == 0);
+    CHECK(send.outbox.entries[a].state == OC_CHAT_OUTBOX_UNCERTAIN);
+    CHECK(send.forget_count == OC_CHAT_OUTBOX_CAPACITY);
+    CHECK(oc_chat_send_next_abort(&send, &request) == 1 && strcmp(request.run_id, "run-0") == 0);
+    CHECK(oc_chat_send_release(&send, "agent:main:x") == 1);
+    CHECK(send.outbox.entries[a].state == OC_CHAT_OUTBOX_FREE);
+    CHECK(send.forget_count == OC_CHAT_OUTBOX_CAPACITY);
+    CHECK(strcmp(send.forget_run[OC_CHAT_OUTBOX_CAPACITY - 1U], "run-x") == 0);
+    for (i = 0U; i < OC_CHAT_OUTBOX_CAPACITY; i++)
+        CHECK(oc_chat_send_next_abort(&send, &request) == 1 && request.forget == 1);
+    CHECK(strcmp(request.run_id, "run-x") == 0);
+    CHECK(oc_chat_send_next_abort(&send, &request) == 0);
+    /* The same run is remembered once. */
+    oc_chat_send_init(&send);
     a = waiting(&send, "agent:main:x", "run-x");
     send.outbox.entries[a].state = OC_CHAT_OUTBOX_UNCERTAIN;
     CHECK(oc_chat_send_release(&send, "agent:main:x") == 1);
-    CHECK(send.forget_count == OC_CHAT_OUTBOX_CAPACITY);
-    for (i = 0U; i < OC_CHAT_OUTBOX_CAPACITY; i++)
-        CHECK(oc_chat_send_next_abort(&send, &request) == 1 && request.forget == 1);
-    CHECK(oc_chat_send_next_abort(&send, &request) == 0);
+    CHECK(oc_chat_send_next_abort(&send, &request) == 1);
+    oc_chat_send_abort_not_started(&send, &request);
+    oc_chat_send_abort_not_started(&send, &request);
+    CHECK(send.forget_count == 1U);
 }
 
 int main(void)
@@ -622,6 +922,8 @@ int main(void)
     test_link_drops();
     test_status();
     test_abort_plan();
+    test_abort_plan_several();
+    test_71_run_places();
     test_held_return();
     test_release_and_aborts();
     if (failures != 0U) {

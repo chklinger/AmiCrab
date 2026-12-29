@@ -115,6 +115,15 @@ function openclawArgs(args) {
   return options.profile ? ["--profile", options.profile, ...args] : args;
 }
 
+// fs.listDir: the plain array, or {entries,truncated:true} for a drawer too
+// big for one answer (#48). A cut listing cannot prove a file is absent.
+async function listNames(path) {
+  const listing = await invoke("fs.listDir", { path });
+  if (Array.isArray(listing)) return listing;
+  if (listing?.truncated) throw new Error(`${path}: listing truncated; cannot check its entries`);
+  throw new Error(`${path}: unexpected fs.listDir answer`);
+}
+
 async function invoke(command, params = {}, timeoutMs = 30000) {
   report.invokes += 1;
   const args = openclawArgs(["nodes", "invoke", "--node", options.node, "--command", command,
@@ -315,8 +324,8 @@ try {
       const live = await remoteHash(join2(dir, file.name));
       if ((live?.sha256 ?? null) !== liveBefore[file.name]) throw new Error(`${file.name} not restored by the watchdog`);
     }
-    const listing = await invoke("fs.listDir", { path: dir });
-    if (listing.includes?.("OpenClawUpdate.pending")) throw new Error("pending record left after the watchdog rollback");
+    const listing = await listNames(dir);
+    if (listing.includes("OpenClawUpdate.pending")) throw new Error("pending record left after the watchdog rollback");
     say(`WATCHDOG_ROLLBACK_OK: ${before.version} back online after ${seconds(Date.now() - swapStart)} s, files restored`);
     report.result = "WATCHDOG_ROLLBACK_OK";
   } else {
@@ -327,8 +336,8 @@ try {
     if (now.version !== version) throw new Error(`device.info reports ${now.version}`);
     let pending = true;
     for (let i = 0; i < 20 && pending; i++) {
-      const listing = await invoke("fs.listDir", { path: dir });
-      pending = Array.isArray(listing) && listing.includes("OpenClawUpdate.pending");
+      const listing = await listNames(dir);
+      pending = listing.includes("OpenClawUpdate.pending");
       if (pending) await sleep(2000);
     }
     if (pending) throw new Error("OpenClawUpdate.pending still present: the new node did not confirm");

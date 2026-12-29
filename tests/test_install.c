@@ -71,7 +71,9 @@ static void test_drawers(void)
     expect_true(oc_install_drawer_ok(OC_INSTALL_DEFAULT_DRAWER), "OC_INSTALL_DEFAULT_DRAWER");
     expect_true(strcmp(OC_INSTALL_DEFAULT_DRAWER, "SYS:Tools/AmiCrab") == 0, "proposed drawer");
     expect_true(oc_install_drawer_ok("Work:My Tools/Ami Crab"), "spaces");
-    expect_true(oc_install_drawer_ok("Data 2:Programme/Christian's AmiCrab"), "spaces in volume, apostrophe");
+    expect_true(oc_install_drawer_ok("Data 2:Programme/Christians AmiCrab"), "spaces in volume");
+    expect_true(oc_install_drawer_ok("Work:Tools-neu/Ami_Crab.2 +x,y=z&@!"), "other punctuation kept");
+    expect_true(oc_install_drawer_ok("Work:Programme/\xc4pfel \xfc"), "Latin-1 letters kept");
     expect_true(oc_install_drawer_ok("Work:"), "volume root");
     expect_true(!oc_install_drawer_ok("Tools/AmiCrab"), "relative refused");
     expect_true(!oc_install_drawer_ok(":Tools"), "no volume refused");
@@ -83,6 +85,27 @@ static void test_drawers(void)
     expect_true(!oc_install_drawer_ok("Work:\"A\""), "quote refused");
     expect_true(!oc_install_drawer_ok("Work:A*B"), "asterisk refused");
     expect_true(!oc_install_drawer_ok("Work:A\nB"), "newline refused");
+    /* 1.0.20 (C-M4): AmigaDOS pattern, quoting and script characters. */
+    {
+        static const char refused[] = "#?*()|~[]%\"'`$";
+        char name[32];
+        unsigned int i;
+        for (i = 0U; refused[i] != '\0'; i++) {
+            strcpy(name, "Work:Tools/A");
+            name[12] = refused[i];
+            name[13] = 'B';
+            name[14] = '\0';
+            if (oc_install_drawer_ok(name)) {
+                fprintf(stderr, "FAIL: drawer with '%c' accepted\n", refused[i]);
+                failures++;
+            }
+        }
+    }
+    expect_true(!oc_install_drawer_ok("Work:Tools (neu)/AmiCrab"), "parentheses refused");
+    expect_true(!oc_install_drawer_ok("Work:#?/AmiCrab"), "wildcard refused");
+    expect_true(!oc_install_drawer_ok("Data 2:Programme/Christian's AmiCrab"), "apostrophe (pattern escape) refused");
+    expect_true(!oc_install_drawer_ok("Work:$HOME/AmiCrab"), "variable refused");
+    expect_true(!oc_install_drawer_ok("Work:A\x9b" "1mB"), "CSI refused");
     expect_true(!oc_install_drawer_ok(NULL) && !oc_install_drawer_ok(""), "empty refused");
     memset(long_name, 'a', sizeof(long_name));
     memcpy(long_name, "Work:", 5U);
@@ -159,6 +182,19 @@ static void test_uninstall(const char *drawer, int root)
     (void)oc_install_join(q, sizeof(q), drawer, "OpenClawChat.credentials.3.old");
     snprintf(line, sizeof(line), "Delete >NIL: \"%s\" FORCE QUIET\n", q);
     expect_true(contains(text, line), "re-pair record removed");
+    /* #4/#5: the bound token stores and every sibling hold secrets. */
+    (void)oc_install_join(q, sizeof(q), drawer, "OpenClaw.token.4.bind");
+    snprintf(line, sizeof(line), "Delete >NIL: \"%s\" FORCE QUIET\n", q);
+    expect_true(contains(text, line), "profile token store removed");
+    (void)oc_install_join(q, sizeof(q), drawer, "gateway-token.bind.bak");
+    snprintf(line, sizeof(line), "Delete >NIL: \"%s\" FORCE QUIET\n", q);
+    expect_true(contains(text, line), "node token store backup removed");
+    (void)oc_install_join(q, sizeof(q), drawer, "OpenClaw.token.bind.tmp");
+    snprintf(line, sizeof(line), "Delete >NIL: \"%s\" FORCE QUIET\n", q);
+    expect_true(contains(text, line), "token store temp removed");
+    (void)oc_install_join(q, sizeof(q), drawer, "OpenClaw.token.bak");
+    snprintf(line, sizeof(line), "Delete >NIL: \"%s\" FORCE QUIET\n", q);
+    expect_true(contains(text, line), "old token backup removed");
     (void)oc_install_join(q, sizeof(q), drawer, "credentials.occr.tmp");
     snprintf(line, sizeof(line), "Delete >NIL: \"%s\" FORCE QUIET\n", q);
     expect_true(contains(text, line), "node credential sibling removed");
@@ -224,6 +260,9 @@ static void test_uninstall(const char *drawer, int root)
         "uninstaller removes the AmiCrab help");
     expect_true(contains(text, "OpenClaw.guide\" FORCE QUIET") && contains(text, "/deutsch/OpenClaw.guide\" FORCE QUIET"),
         "uninstaller removes the help of earlier versions");
+    /* review4 #10: SETUP's own prefs temporary goes too. */
+    expect_true(contains(text, "OpenClawNode.prefs.tmp\" FORCE QUIET") &&
+        contains(text, "OpenClawNode.prefs.setup.tmp\" FORCE QUIET"), "uninstaller removes both prefs temporaries");
     /* The old fixed drawer and the retired names appear nowhere. */
     expect_true(!contains(text, "SYS:Tools/OpenClaw"), "no fixed drawer");
     expect_true(!contains(text, "/OpenClaw\"") && !contains(text, "Uninstall-OpenClaw"), "no retired names");

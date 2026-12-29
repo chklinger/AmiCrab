@@ -9,7 +9,10 @@
 #include <dos/dostags.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
+#include <proto/icon.h>
+#include <workbench/workbench.h>
 
+#include "openclaw/oc_token_store_amiga.h"
 #include "openclaw/oc_config.h"
 #include "openclaw/oc_credstore.h"
 #include "openclaw/oc_device_name.h"
@@ -18,8 +21,10 @@
 #include "openclaw/oc_keystore.h"
 #include "openclaw/oc_node_session_amiga.h"
 #include "openclaw/oc_node_status_amiga.h"
+#include "openclaw/oc_pairing.h"
 #include "openclaw/oc_tls.h"
 #include "openclaw/oc_update.h"
+#include "openclaw/oc_update_amiga.h"
 #include "openclaw/oc_version.h"
 #include "openclaw/oc_worker_amiga.h"
 
@@ -60,6 +65,8 @@ const char openclaw_node_version_tag[] = "\0$VER: OpenClawNode " OC_APP_VERSION 
 #define NODE_REJECTED_BACKOFF_S 15UL
 #define NODE_PREFS_NAME "OpenClawNode.prefs"
 #define NODE_COMMAND_MAX 1024U
+/* "OpenClawStart" RESTART ... "OpenClawNode" plus the argument line. */
+#define NODE_RESTART_COMMAND_MAX (NODE_COMMAND_MAX + 512U)
 /* OpenClawNode.prefs is small; the chat keeps it below this size. */
 #define NODE_PREFS_TEXT_MAX 2048
 
@@ -70,12 +77,25 @@ typedef struct node_service {
     char tls_fingerprint[OC_TLS_FINGERPRINT_CAPACITY];
     const char *identity_path;
     const char *credential_path;
+    /* TOKENFILE argument: the one-shot bootstrap token. */
+    const char *token_path;
+    /* The chat's IDENTITY=, CREDENTIALS= and TOKENFILE= ToolTypes of
+     * PROGDIR:AmiCrab ("" when unset), protected from fs.* like the
+     * node's own files (#16). */
+    char chat_paths[3][OC_NI_PATH_MAX];
+    /* A ToolType path did not fit: fs.* stays closed (fail closed). */
+    int chat_path_overflow;
     char gateway_id[OC_CREDSTORE_GATEWAY_ID_CAPACITY];
     long exit_code;
     int trusted;
     char install_dir[256];
-    /* The node's own argument line, reused for the restart after an update. */
+    /* The node's own argument line, reused for the restart after an update
+     * (OC_LAUNCH_ARGUMENTS_MAX in OpenClawStart is the same 1024). */
     char arguments[NODE_COMMAND_MAX];
+    /* (#97) 1 when `arguments` holds every argument verbatim and the whole
+     * restart line fits; otherwise app.update with a restart is refused
+     * before anything is installed. */
+    int restart_ready;
     /* Local status for the chat window's LED (NULL when not published). */
     oc_node_status_port *status;
     /* <install_dir>/OpenClawNode.prefs ("" when the drawer is unknown). */
@@ -84,13 +104,128 @@ typedef struct node_service {
      * Startup writes it before the worker exists; afterwards only the
      * worker touches it. */
     oc_device_name_follow name_follow;
+    /* The login's choice (oc_pairing.h): made at start
+     * (install_bootstrap_token), checked again by every session before it
+     * logs in and finished by the one that authenticated; afterwards only
+     * the worker touches it. */
+    oc_pairing pairing;
     /* Set by the main process on CTRL-F (under Forbid), taken by the worker. */
     volatile LONG name_check;
 } node_service;
 
+/* Only for reading the chat's ToolTypes at start; closed again at once. */
+struct Library *IconBase = NULL;
+
 static void audit(void *user, const char *line);
 static void update_applied(void *user, const oc_update_manifest *manifest);
 static void node_log(const char *first, const char *second, const char *third);
+static void pending_installed(void *user, int consume_failed);
+
+/*
+ * 1.0.20 (B-W4), review4 #10 (round 2): the chat and OpenClawStart SETUP
+ * replace OpenClawNode.prefs via <prefs>.bak under the cross-program
+ * prefs lock. The node takes the same lock around its recovery and its
+ * read (node_prefs_open / node_prefs_close), so it never puts a backup
+ * back under a writer between its renames, nor reads the moment in which
+ * only the backup exists. 1 locked and the file (if any) in place; 0 busy
+ * or the backup could not be put back: nothing was read or changed.
+ */
+static oc_update_lock_ops prefs_lock;
+
+static int node_prefs_open(const char *path)
+{
+    char backup[OC_UPDATE_PATH_MAX + 8U];
+    oc_update_ops ops;
+    int there;
+    int saved;
+    if (path == NULL || path[0] == '\0' || strlen(path) + 5U > sizeof(backup)) return 0;
+    strcpy(backup, path);
+    strcat(backup, OC_UPDATE_BACKUP_SUFFIX);
+    oc_update_amiga_ops(&ops);
+    oc_update_amiga_prefs_lock(&prefs_lock);
+    if (!prefs_lock.obtain(prefs_lock.user)) {
+        node_log("OpenClawNode.prefs is busy (being saved); not read", NULL, NULL);
+        return 0;
+    }
+    /* review4 #10 (round 3): strict: a prefs file or backup that can be
+     * neither found nor ruled out is never read as "none" nor recovered. */
+    there = ops.probe(ops.user, path);
+    saved = ops.probe(ops.user, backup);
+    if (there == 0 && saved == 1) {
+        if (oc_update_recover_file_settled(&ops, path, backup, prefs_lock.settle, prefs_lock.user))
+            node_log("OpenClawNode.prefs restored from OpenClawNode.prefs.bak", NULL, NULL);
+        there = ops.probe(ops.user, path);
+        if (there == 0) {
+            node_log("Error: OpenClawNode.prefs.bak cannot be put back; not read", NULL, NULL);
+            prefs_lock.release(prefs_lock.user);
+            return 0;
+        }
+    }
+    if (there < 0 || saved < 0) {
+        node_log("Error: OpenClawNode.prefs or its .bak cannot be checked (in use?); not read", NULL, NULL);
+        prefs_lock.release(prefs_lock.user);
+        return 0;
+    }
+    return 1;
+}
+
+static void node_prefs_close(void)
+{
+    prefs_lock.release(prefs_lock.user);
+}
+
+/*
+ * The chat keeps its own identity, credentials and token where the
+ * IDENTITY=, CREDENTIALS= and TOKENFILE= ToolTypes of its icon say. A
+ * missing icon or icon.library leaves the defaults, which fs.* already
+ * refuses by name. A value that does not fit cannot be protected by name,
+ * so it closes fs.* (chat_path_overflow).
+ */
+static void node_read_chat_paths(node_service *service)
+{
+    static const char *const names[3] = { "IDENTITY", "CREDENTIALS", "TOKENFILE" };
+    struct DiskObject *icon;
+    unsigned int i;
+    for (i = 0U; i < 3U; i++) service->chat_paths[i][0] = '\0';
+    service->chat_path_overflow = 0;
+    IconBase = OpenLibrary((CONST_STRPTR)"icon.library", 36UL);
+    if (IconBase == NULL) return;
+    icon = GetDiskObject((STRPTR)OC_APP_ICON);
+    if (icon != NULL) {
+        if (icon->do_ToolTypes != NULL) {
+            for (i = 0U; i < 3U; i++) {
+                const char *value;
+                value = (const char *)FindToolType((CONST_STRPTR *)icon->do_ToolTypes,
+                    (CONST_STRPTR)names[i]);
+                if (value != NULL && value[0] != '\0') {
+                    if (strlen(value) >= OC_NI_PATH_MAX) service->chat_path_overflow = 1;
+                    else strcpy(service->chat_paths[i], value);
+                }
+            }
+        }
+        FreeDiskObject(icon);
+    }
+    CloseLibrary(IconBase);
+    IconBase = NULL;
+}
+
+/* fs.* must not reach any state file this node or the chat uses (#16). */
+static void node_protect_state(const node_service *service, oc_ni_dispatcher *dispatcher)
+{
+    unsigned int i;
+    int ok;
+    ok = oc_ni_dispatcher_protect_path(dispatcher, service->identity_path);
+    ok = oc_ni_dispatcher_protect_path(dispatcher, service->credential_path) && ok;
+    ok = oc_ni_dispatcher_protect_path(dispatcher, service->token_path) && ok;
+    ok = oc_ni_dispatcher_protect_path(dispatcher, service->prefs_path) && ok;
+    for (i = 0U; i < 3U; i++)
+        ok = oc_ni_dispatcher_protect_path(dispatcher, service->chat_paths[i]) && ok;
+    if (service->chat_path_overflow) {
+        dispatcher->protect_failed = 1;
+        ok = 0;
+    }
+    if (!ok) node_log("Warning: a state file path could not be protected; fs.* stays closed", NULL, NULL);
+}
 
 /*
  * Reads only DEVICENAME= from this installation's OpenClawNode.prefs into
@@ -107,10 +242,14 @@ static int node_read_label(const node_service *service, char *label, size_t capa
     oc_device_name_scan scan;
     *invalid = 0;
     if (service->prefs_path[0] == '\0') return 0;
+    if (!node_prefs_open(service->prefs_path)) return 0;
     file = Open((CONST_STRPTR)service->prefs_path, MODE_OLDFILE);
-    if (file == (BPTR)0) return 0;
-    got = Read(file, text, (LONG)sizeof(text));
-    Close(file);
+    got = -1L;
+    if (file != (BPTR)0) {
+        got = Read(file, text, (LONG)sizeof(text));
+        Close(file);
+    }
+    node_prefs_close();
     if (got < 0L) return 0;
     scan = oc_device_name_from_prefs_text(text, (size_t)got, name, sizeof(name));
     *invalid = scan == OC_DEVICE_NAME_SCAN_INVALID;
@@ -163,6 +302,7 @@ static oc_node_end_reason end_reason(oc_node_session_end end)
     case OC_NODE_SESSION_CONNECT_FAILED: return OC_NODE_END_CONNECT_FAILED;
     case OC_NODE_SESSION_REJECTED: return OC_NODE_END_REJECTED;
     case OC_NODE_SESSION_CREDENTIALS_FAILED: return OC_NODE_END_CREDENTIALS;
+    case OC_NODE_SESSION_PAIRING_CHANGED: return OC_NODE_END_REJECTED;
     case OC_NODE_SESSION_DISCONNECTED:
     case OC_NODE_SESSION_COMPLETED: return OC_NODE_END_DISCONNECTED;
     default: return OC_NODE_END_NONE;
@@ -235,6 +375,8 @@ static const char *end_text(oc_node_session_end end)
     case OC_NODE_SESSION_COMPLETED: return "Session ended";
     case OC_NODE_SESSION_CREDENTIALS_FAILED: return "Credentials missing or damaged";
     case OC_NODE_SESSION_RELOGIN: return "Signing in again with the changed device name";
+    case OC_NODE_SESSION_PAIRING_CHANGED:
+        return "Start token changed or in use meanwhile; nothing was saved";
     default: return "abgebrochen";
     }
 }
@@ -298,8 +440,13 @@ static oc_worker_outcome service_body(oc_amiga_worker_context *context, void *us
     oc_drbg_random_source(&random, &drbg);
     oc_node_session_runtime_init(runtime, &random);
     strcpy(runtime->native.install_dir, service->install_dir);
+    runtime->native.restart_refused = !service->restart_ready;
     runtime->native.trusted = service->trusted;
     oc_ni_dispatcher_set_trust(&runtime->dispatcher, service->trusted ? OC_NI_TRUST_TRUSTED : OC_NI_TRUST_SAFE);
+    /* No trusted approval on the Amiga yet: in SAFE, sensitive mutations
+     * (system locations, programs, app.update) are refused (#13). */
+    oc_ni_dispatcher_set_trusted_approval(&runtime->dispatcher, NULL, NULL);
+    node_protect_state(service, &runtime->dispatcher);
 
     memset(&config, 0, sizeof(config));
     config.host = service->host;
@@ -318,6 +465,8 @@ static oc_worker_outcome service_body(oc_amiga_worker_context *context, void *us
     config.update_applied = update_applied;
     config.online = node_online;
     config.relogin_wanted = node_relogin_wanted;
+    config.pairing = &service->pairing;
+    config.paired = pending_installed;
     config.hook_user = service;
     oc_amiga_worker_progress(context, 1U, 0UL);
 
@@ -368,6 +517,7 @@ static oc_worker_outcome service_body(oc_amiga_worker_context *context, void *us
     }
     format_ulong(number, sessions);
     node_log("Node stopped; sessions: ", number, NULL);
+    oc_pairing_wipe(&service->pairing);
     oc_identity_wipe(&identity);
     oc_drbg_wipe(&drbg);
     memset(runtime, 0, sizeof(*runtime));
@@ -410,16 +560,6 @@ static void audit(void *user, const char *line)
     node_log("Run: ", line, NULL);
 }
 
-static void append_quoted(char *out, size_t capacity, const char *text)
-{
-    size_t length;
-    length = strlen(out);
-    if (length + strlen(text) + 4U >= capacity) return;
-    out[length++] = '"';
-    strcpy(out + length, text);
-    strcat(out, "\"");
-}
-
 /*
  * Runs in the worker after the app.update result was sent: starts
  * OpenClawStart RESTART detached. It CTRL-Cs this node, starts the new
@@ -428,29 +568,20 @@ static void append_quoted(char *out, size_t capacity, const char *text)
 static void update_applied(void *user, const oc_update_manifest *manifest)
 {
     node_service *service;
-    char command[NODE_COMMAND_MAX + 512U];
-    char number[12];
+    char command[NODE_RESTART_COMMAND_MAX];
     struct TagItem tags[5];
     BPTR input;
     BPTR output;
     service = (node_service *)user;
-    command[0] = '\0';
-    if (!oc_update_join(command + 1, sizeof(command) - 2U, service->install_dir, "OpenClawStart", NULL)) return;
-    command[0] = '"';
-    strcat(command, "\" RESTART DELAY=1 CONFIRM=");
-    format_ulong(number, manifest->confirm_seconds);
-    strcat(command, number);
-    strcat(command, " UPDATEDIR=");
-    append_quoted(command, sizeof(command), service->install_dir);
-    strcat(command, " ");
-    {
-        char program[OC_UPDATE_PATH_MAX];
-        if (!oc_update_join(program, sizeof(program), service->install_dir, "OpenClawNode", NULL)) return;
-        append_quoted(command, sizeof(command), program);
+    /* (#97) Checked at the start (amiga_app_update refuses otherwise), so
+     * this only fails if that check was bypassed; never a partial line. */
+    if (!service->restart_ready ||
+        !oc_update_node_restart_command(service->install_dir, manifest->confirm_seconds,
+            service->arguments, command, sizeof(command))) {
+        node_log("Error: restart after update not possible (start arguments cannot be repeated)",
+            NULL, NULL);
+        return;
     }
-    if (strlen(command) + strlen(service->arguments) + 2U >= sizeof(command)) return;
-    strcat(command, " ");
-    strcat(command, service->arguments);
     input = Open((CONST_STRPTR)"NIL:", MODE_OLDFILE);
     output = Open((CONST_STRPTR)"NIL:", MODE_NEWFILE);
     if (input == (BPTR)0 || output == (BPTR)0) {
@@ -508,6 +639,32 @@ static int parse_exec(const char *text)
     return -1;
 }
 
+/* (#97) Builds service->arguments and checks that the complete restart
+ * line (the longest CONFIRM= value) fits as well. 1 ready, 0 not (then
+ * service->arguments is ""), -1 no memory for the check (likewise not
+ * ready). The line is checked in a transient block, so the start's stack
+ * does not carry it. */
+static int restart_line_check(node_service *service, int argc, char **argv)
+{
+    char *command;
+    int ok;
+    if (!oc_update_node_arguments(argc, (const char *const *)argv, service->arguments,
+            sizeof(service->arguments)))
+        return 0;
+    /* Without a drawer there is no app.update; nothing to repeat. */
+    if (service->install_dir[0] == '\0') return 1;
+    command = (char *)AllocVec(NODE_RESTART_COMMAND_MAX, MEMF_ANY);
+    if (command == NULL) {
+        service->arguments[0] = '\0';
+        return -1;
+    }
+    ok = oc_update_node_restart_command(service->install_dir, OC_UPDATE_CONFIRM_SECONDS_LONGEST,
+        service->arguments, command, NODE_RESTART_COMMAND_MAX);
+    FreeVec(command);
+    if (!ok) service->arguments[0] = '\0';
+    return ok;
+}
+
 /* Install drawer, endpoint and trust mode (prefs file, then the optional
  * argument), and the argument line for a restart. Returns 1 when ready, 0
  * on an error, -1 when no Gateway address is configured yet. */
@@ -517,7 +674,6 @@ static int node_setup(node_service *service, int argc, char **argv)
     char line[OC_CONFIG_LINE_CAPACITY];
     BPTR lock;
     BPTR file;
-    int i;
     int prefs_invalid;
     char label[OC_DEVICE_NAME_UTF8_CAPACITY];
     int name_invalid;
@@ -530,6 +686,9 @@ static int node_setup(node_service *service, int argc, char **argv)
     if (service->install_dir[0] != '\0' &&
         oc_update_join(path, sizeof(path), service->install_dir, NODE_PREFS_NAME, NULL)) {
         strcpy(service->prefs_path, path);
+        /* review4 #10: fail closed: a busy or unrecoverable prefs file
+         * would start the node without its Gateway and trust mode. */
+        if (!node_prefs_open(path)) return 0;
         file = Open((CONST_STRPTR)path, MODE_OLDFILE);
         if (file != (BPTR)0) {
             while (FGets(file, (STRPTR)line, (ULONG)sizeof(line)) != NULL) {
@@ -565,6 +724,7 @@ static int node_setup(node_service *service, int argc, char **argv)
             }
             Close(file);
         }
+        node_prefs_close();
     }
     if (service->tls_fingerprint[0] != '\0') {
         unsigned char parsed[OC_TLS_SHA256_BYTES];
@@ -595,10 +755,20 @@ static int node_setup(node_service *service, int argc, char **argv)
         if (mode >= 0) service->trusted = mode;
         else node_log("Warning: unknown argument ignored: ", argv[7], NULL);
     }
-    service->arguments[0] = '\0';
-    for (i = 1; i < argc; i++) {
-        if (i > 1) strcat(service->arguments, " ");
-        append_quoted(service->arguments, sizeof(service->arguments), argv[i]);
+    /* (#97) All or nothing: either every argument in its place, or no
+     * restart line and app.update with a restart is refused up front. The
+     * running node itself is not affected. */
+    {
+        int check;
+        check = restart_line_check(service, argc, argv);
+        service->restart_ready = check > 0;
+        if (check < 0)
+            node_log("Warning: no memory to check the restart line; app.update with a restart "
+                "will be refused, nothing is changed", NULL, NULL);
+        else if (check == 0)
+            node_log("Warning: the start arguments are too long or not quotable for the restart "
+                "after an update; app.update with a restart will be refused, nothing is changed",
+                NULL, NULL);
     }
     node_log(service->trusted ? "Execution mode TRUSTED: every command and file change without approval"
         : "Execution mode SAFE: approvals as before", NULL, NULL);
@@ -625,48 +795,119 @@ static int node_setup(node_service *service, int argc, char **argv)
     return 1;
 }
 
-/* One-shot bootstrap input: stored as a credential, then the file is removed. */
+/* The worker installed the pending token's pairing (oc_node_session_config):
+ * the token is spent; only exactly it goes, other entries stay. Should the
+ * rewrite fail, it stays behind harmlessly: the record now works, so it is
+ * read only if that record is ever unusable, and then it replaces nothing
+ * unless it authenticates again. */
+static void pending_installed(void *user, int consume_failed)
+{
+    node_service *service;
+    service = (node_service *)user;
+    if (consume_failed)
+        node_log("Warning: the Gateway token file could not be rewritten: ", service->token_path,
+            NULL);
+    else
+        node_log("Paired; the start token was used", NULL, NULL);
+}
+
+/*
+ * The node's start (#4/#5). The record keeps the launcher's fixed gateway
+ * id, so an endpoint move keeps the pairing (by design since 0.3); its
+ * transport and pin are part of the record (oc_credstore v2) and the
+ * device token is never presented over another one, nor is a record of
+ * an earlier version used. When there is no usable record, a pending
+ * token for exactly this connection (or, without any record, the
+ * installer's unbound one) is chosen (service->pairing, oc_pairing.h) and
+ * the session logs in with it from memory; the stored record stays as it
+ * is until that login succeeded, and only if the token is then still the
+ * one pending and the record unchanged is the record installed and the
+ * token consumed, under the token lock Settings also takes. A
+ * spent token left in the file (its removal failed earlier, the program
+ * stopped) is rejected by the Gateway and displaces nothing.
+ */
+/*
+ * #117: a pairing of OpenClawNode 1.0.20 or earlier (a version-1 record)
+ * is taken over for the transport this start uses: node_setup read it
+ * from OpenClawNode.prefs exactly as 1.0.20 did (missing TLS= is WS, the
+ * last line wins, an invalid one stops the node before this). The record
+ * stays byte for byte as it is (an earlier version still reads it); an
+ * adoption once written - here or by the chat's start - is never changed,
+ * so prefs changed later never take the token to another transport.
+ */
+static void adopt_earlier_pairing(node_service *service, const char *transport)
+{
+    oc_credential credential;
+    oc_credstore_result result;
+    const char *list[1];
+    result = oc_credstore_load_for(service->credential_path, service->gateway_id, transport,
+        &credential);
+    oc_credential_wipe(&credential);
+    if (result != OC_CREDSTORE_TRANSPORT_UNKNOWN) return;
+    list[0] = transport;
+    result = oc_credstore_adopt(service->credential_path, service->gateway_id, list, 1U, 1);
+    if (result == OC_CREDSTORE_OK &&
+        oc_credstore_load_for(service->credential_path, service->gateway_id, transport,
+            &credential) == OC_CREDSTORE_OK)
+        node_log("Pairing of an earlier version kept for ",
+            strcmp(transport, "ws") == 0 ? "WS" : "WSS with its certificate pin", NULL);
+    else
+        node_log("Pairing of an earlier version not taken over (decided for another "
+            "connection, or not readable): ", service->credential_path, NULL);
+    oc_credential_wipe(&credential);
+}
+
 static int install_bootstrap_token(node_service *service, const char *token_path)
 {
-    char token[OC_CREDSTORE_TOKEN_CAPACITY];
+    char binding[OC_TOKEN_BINDING_CAPACITY];
+    char transport[OC_CREDSTORE_TRANSPORT_CAPACITY];
+    oc_token_store_ops ops;
     oc_credential credential;
-    oc_credstore_result loaded;
-    FILE *file;
-    size_t length;
-    memset(&credential, 0, sizeof(credential));
-    loaded = oc_credstore_load(service->credential_path, service->gateway_id, &credential);
+    oc_pairing_result chosen;
+    oc_pairing_init(&service->pairing);
+    oc_token_store_amiga_ops(&ops, OC_TOKEN_STORE_WAIT_NODE);
+    if (!oc_token_binding_of(service->host, service->port, service->secure,
+            service->tls_fingerprint, binding, sizeof(binding)) ||
+        !oc_token_transport_of(service->secure, service->tls_fingerprint, transport,
+            sizeof(transport))) {
+        /* Never reached with valid prefs (node_setup checks them). */
+        node_log("Error: the Gateway address is not usable", NULL, NULL);
+        return 0;
+    }
+    adopt_earlier_pairing(service, transport);
+    chosen = oc_pairing_start(&service->pairing, &ops, token_path, service->credential_path,
+        service->gateway_id, transport, binding, &credential);
+    /* The session chooses (and checks) again before every login. */
     oc_credential_wipe(&credential);
-    if (loaded == OC_CREDSTORE_OK) {
-        remove(token_path);
+    switch (chosen) {
+    case OC_PAIRING_RECORD:
+        /* Paired: a pending token for this connection is not needed; those
+         * of other connections stay. A failed removal is harmless (above). */
+        if (oc_token_store_forget(&ops, token_path, binding) != OC_TOKEN_STORE_OK)
+            node_log("Warning: the Gateway token file could not be rewritten: ", token_path, NULL);
         return 1;
-    }
-    if (loaded != OC_CREDSTORE_NOT_FOUND) {
-        node_log("Error: credentials unreadable or for another Gateway: ", service->credential_path, NULL);
+    case OC_PAIRING_PENDING:
+        node_log("Pairing with the start token; the stored pairing stays until it succeeded",
+            NULL, NULL);
+        return 1;
+    case OC_PAIRING_NO_TOKEN:
+        if (service->pairing.loaded == OC_CREDSTORE_NOT_FOUND)
+            node_log("Error: neither credentials nor a Gateway token for this Gateway: ", binding,
+                NULL);
+        else
+            node_log("Error: paired over another transport or certificate, or by an earlier "
+                "version; enter a new token for this connection or switch back: ", binding, NULL);
+        return 0;
+    case OC_PAIRING_TOKEN_INVALID:
+        node_log("Error: the Gateway token for this connection is not valid: ", token_path, NULL);
+        return 0;
+    case OC_PAIRING_BUSY:
+        node_log("Error: the Gateway token file is in use or unreadable: ", token_path, NULL);
+        return 0;
+    default:
+        node_log("Error: credentials unreadable: ", service->credential_path, NULL);
         return 0;
     }
-    file = fopen(token_path, "rb");
-    if (file == NULL) {
-        node_log("Error: neither credentials nor a Gateway token: ", token_path, NULL);
-        return 0;
-    }
-    token[0] = '\0';
-    if (fgets(token, (int)sizeof(token), file) == NULL) token[0] = '\0';
-    fclose(file);
-    length = strlen(token);
-    while (length > 0U && (token[length - 1U] == '\n' || token[length - 1U] == '\r'))
-        token[--length] = '\0';
-    if (length == 0U ||
-        oc_credential_set(&credential, service->gateway_id, token, OC_CREDSTORE_TOKEN_BOOTSTRAP) != OC_CREDSTORE_OK ||
-        oc_credstore_save(service->credential_path, &credential) != OC_CREDSTORE_OK) {
-        memset(token, 0, sizeof(token));
-        oc_credential_wipe(&credential);
-        node_log("Error: the Gateway token could not be saved", NULL, NULL);
-        return 0;
-    }
-    memset(token, 0, sizeof(token));
-    oc_credential_wipe(&credential);
-    remove(token_path);
-    return 1;
 }
 
 int main(int argc, char **argv)
@@ -695,6 +936,7 @@ int main(int argc, char **argv)
     service.port = (unsigned int)port_value;
     service.identity_path = argv[3];
     service.credential_path = argv[4];
+    service.token_path = argv[6];
     strcpy(service.gateway_id, argv[5]);
     /* The log is kept across restarts (an update's watchdog writes to it);
      * node_log bounds it. */
@@ -702,6 +944,7 @@ int main(int argc, char **argv)
     setup = node_setup(&service, argc, argv);
     if (setup < 0) return 5;
     if (setup == 0) return 20;
+    node_read_chat_paths(&service);
     if (!install_bootstrap_token(&service, argv[6])) return 20;
 
     port = CreateMsgPort();

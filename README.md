@@ -6,7 +6,7 @@ AmiCrab is an independent companion for OpenClaw, not an official OpenClaw relea
 
 ## What you get
 
-- **AmiCrab**, the chat program with its own Workbench icon: browse, search and rename sessions, start new chats, scroll back through the history, copy and paste.
+- **AmiCrab**, the chat program with its own Workbench icon: browse, search and rename sessions, start new chats, scroll back through the history, copy and paste; attach up to four screenshots and files per message (drag & drop from Workbench), and open up to four Gateway terminal windows (a shell on the Gateway host, approved once on the Gateway).
 - **OpenClawNode**, an optional background node. Once paired and approved on your Gateway, it lets the Gateway read and write files, run commands or take screenshots on the Amiga. You do not need it to chat.
 
 ## Requirements
@@ -37,7 +37,7 @@ Each archive unpacks into one drawer named like the archive and contains its own
 
 A German walkthrough is in the package as `AmiCrab-Install.guide`. The full help is `AmiCrab.guide` in the installed drawer (German: `Help/deutsch/AmiCrab.guide`); **Project → About AmiCrab … → Open guide …** opens it in the language of the user interface.
 
-**Updating:** run the Installer of the new package and choose the drawer of your installation (up to 0.9.21 that was `SYS:Tools/OpenClaw`). Identity, credentials, node settings and `ENVARC:OpenClaw/Companion.prefs` are kept. **Removing:** `Execute Uninstall-AmiCrab` in the installed drawer removes AmiCrab from that drawer only.
+**Updating:** run the Installer of the new package and choose the drawer of your installation (up to 0.9.21 that was `SYS:Tools/OpenClaw`). Identity, credentials, node settings and `ENVARC:OpenClaw/Companion.prefs` are kept. Coming from 0.9.25, the last public 0.9 release, this step is made once by hand (see [Updating from 0.9.25 by hand](docs/USER-GUIDE.md#updating-from-0925-by-hand)); later versions can also update themselves with **Project → Check for updates …** (see [Online update](docs/USER-GUIDE.md#online-update)). **Removing:** `Execute Uninstall-AmiCrab` in the installed drawer removes AmiCrab from that drawer only.
 
 The user interface is English by default and German when German is the preferred language in **Prefs/Locale** (the catalog is installed into the program drawer; the installers never change your Locale settings).
 

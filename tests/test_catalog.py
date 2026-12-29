@@ -11,6 +11,7 @@
 - Every message ID used in the sources exists, and every catalog entry is
   used somewhere (no stale strings).
 """
+import glob
 import os
 import re
 import struct
@@ -61,7 +62,7 @@ while pos < len(data):
     pos += 8 + size + (size & 1)
 expect(order == [b"FVER", b"LANG", b"CSET", b"STRS"], "chunk order")
 info = catalog.parse_catalog(data)
-expect(info["FVER"] == "$VER: OpenClaw.catalog 1.1 (22.12.2026)", "version string")
+expect(info["FVER"] == "$VER: OpenClaw.catalog 1.9 (27.12.2026)", "version string")
 expect(info["LANG"] == "deutsch", "LANG chunk")
 expect(len(info["strings"]) == len(entries), "every string present")
 expect(info["strings"][by_name and 1] != "", "first string")
@@ -147,13 +148,78 @@ for folder in ("src", "include/openclaw", "tests"):
             continue
         with open(os.path.join(ROOT, folder, name), encoding="latin-1") as handle:
             used |= set(re.findall(r"\bMSG_[A-Z0-9_]+\b", handle.read()))
+# Retired entries keep their IDs (IDs never change meaning and run 1..n) but
+# must not come back into use silently.
+RETIRED = {"MSG_UPDATE_NOTES", "MSG_UPDATE_NOTES_MORE", "MSG_UPDATE_NODE_HINT",
+           # 0.9.40: the screenshot options lost their explaining lines,
+           # Apply became Save.
+           "MSG_SHOT_BUTTON_APPLY", "MSG_SHOT_OPTIONS_HINT", "MSG_SHOT_OPTIONS_HINT_APPLY",
+           "MSG_SHOT_OPTIONS_KEYS", "MSG_SHOT_OPTIONS_KEYS_OFF", "MSG_SHOT_OPTIONS_KEYS_TITLE",
+           "MSG_SHOT_OPTIONS_KEY_NONE"}
 unknown = sorted(used - names)
-unused = sorted(names - used)
+unused = sorted(names - used - RETIRED)
 expect(not unknown, f"unknown message IDs: {unknown}")
 expect(not unused, f"catalog entries never used: {unused}")
+expect(RETIRED <= names, "retired entries stay in the catalog")
+revived = sorted(RETIRED & used)
+expect(not revived, f"retired entries used again: {revived}")
+
+# 1.0.20 (#34): the underlined letter of a button label is its keyboard
+# shortcut (GA_Text "_", GA_ActivateKey of the icon buttons). Within one
+# window every letter is used at most once, in every language, also
+# across the pages of the settings window. The labels of a window are the
+# messages its source file names that carry an underscore.
+SHORTCUT_WINDOWS = {"settings window": "src/openclaw_prefs.c",
+                    "chat window": "src/oc_chat_window_amiga.c"}
+
+
+def shortcut_of(text):
+    mark = text.find("_")
+    if mark < 0 or mark + 1 >= len(text) or text[mark + 1] == " ":
+        return None
+    return text[mark + 1].lower()
+
+
+shortcut_texts = {entry[0]: entry[2] for entry in entries}
+for window, source in SHORTCUT_WINDOWS.items():
+    with open(os.path.join(ROOT, source), encoding="latin-1") as handle:
+        window_ids = sorted(set(re.findall(r"\bMSG_[A-Z0-9_]+\b", handle.read())))
+    labelled = [key for key in window_ids if shortcut_of(shortcut_texts.get(key, ""))]
+    expect(len(labelled) >= 4, f"{window}: shortcut labels found ({labelled})")
+    for language_path in sorted(glob.glob(os.path.join(ROOT, "catalogs", "*.ct"))) + [None]:
+        texts = shortcut_texts if language_path is None else catalog.parse_ct(language_path)[1]
+        seen = {}
+        for key in window_ids:
+            letter = shortcut_of(texts.get(key, ""))
+            if letter is None:
+                continue
+            expect(letter not in seen,
+                   f"{window} ({language_path or 'built-in'}): shortcut {letter!r} of {key} "
+                   f"already used by {seen.get(letter)}")
+            seen.setdefault(letter, key)
+        # A translation keeps a shortcut where the English label has one.
+        if language_path is not None:
+            for key in labelled:
+                expect(shortcut_of(texts.get(key, "")) is not None,
+                       f"{window} ({language_path}): {key} lost its shortcut")
 
 if failures:
     for failure in failures:
         print("FAIL:", failure)
     sys.exit(1)
 print(f"test_catalog: all tests passed ({len(entries)} strings)")
+
+# 0.9.40: the hover hints and the selection lines are drawn in the status
+# line, which holds about 50 topaz/8 characters on a 640-pixel screen; with
+# the numbers filled in they must fit, in every language.
+STATUS_FIT = 48
+STATUS_KEYS = ["MSG_ATTACH_HINT_SHOT", "MSG_ATTACH_HINT_FILE", "MSG_ATTACH_HINT_FILE_DROP",
+               "MSG_ATTACH_HINT_REMOVE", "MSG_ATTACH_HINT_REMOVE_NONE", "MSG_SHOT_SELECTED",
+               "MSG_FILE_SELECTED"]
+cd_texts = {entry[0]: entry[2] for entry in catalog.parse_cd()}
+for language_path in sorted(glob.glob(os.path.join(ROOT, "catalogs", "*.ct"))) + [None]:
+    texts = cd_texts if language_path is None else catalog.parse_ct(language_path)[1]
+    for key in STATUS_KEYS:
+        shown = texts[key].replace("%s", "4")
+        expect(len(shown) <= STATUS_FIT, f"{key} too long for the status line ({language_path}): {shown!r}")
+print("status line texts fit")

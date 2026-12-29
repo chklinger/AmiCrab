@@ -286,6 +286,110 @@ static void test_follows_device_name(void)
     CHECK(!oc_node_follows_device_name(NULL));
 }
 
+/* #113: the 32-bit wrap of the 1/50 s DateStamp count, 2026-12-30
+ * 16:43:46.56 Amiga local time = ds_Days 17895, ds_Minute 1003, ds_Tick
+ * 2328 (18 * 2^32 ticks since 1978). Seconds `offset` from 16:43:46. */
+static unsigned long wrap_seconds(long offset)
+{
+    long second = 46L + offset; /* within minute 1003 of day 17895 */
+    long minute = 1003L;
+    long day = 17895L;
+    while (second < 0L) { second += 60L; minute--; }
+    while (second >= 60L) { second -= 60L; minute++; }
+    while (minute < 0L) { minute += 1440L; day--; }
+    while (minute >= 1440L) { minute -= 1440L; day++; }
+    /* .56 s into the second, as at the wrap itself */
+    return oc_node_clock_seconds((unsigned long)day, (unsigned long)minute,
+        (unsigned long)second * 50UL + 28UL);
+}
+
+/* Stop at `start` (seconds from the wrap), then one tick per real second
+ * read from the clock; from the 5th second on the clock may be set back
+ * by `step_back` seconds. */
+static void stop_and_watch(long start, long step_back, unsigned int *timeout_after)
+{
+    oc_node_control c;
+    oc_node_status_snapshot s;
+    unsigned int i;
+    oc_node_control_init(&c);
+    snap(&s, OC_NODE_STATE_ONLINE, "gateway.local", 18789U);
+    CHECK(oc_node_control_click(&c, &s, &expected, 1, wrap_seconds(start)) == OC_NODE_ACTION_STOP);
+    snap(&s, OC_NODE_STATE_STOPPING, "gateway.local", 18789U);
+    *timeout_after = 0U;
+    /* One tick per real second; after 5 s the clock may be set back. */
+    for (i = 1U; i <= 120U; i++) {
+        long now = start + (long)i;
+        if (i >= 5U) now -= step_back;
+        (void)oc_node_control_tick(&c, &s, wrap_seconds(now));
+        if (c.phase == OC_NODE_PHASE_IDLE) {
+            CHECK(c.has_result && c.result == OC_NODE_REASON_STOP_TIMEOUT);
+            *timeout_after = i;
+            return;
+        }
+    }
+}
+
+static void test_clock_wrap(void)
+{
+    unsigned long before = wrap_seconds(-1L);
+    unsigned long at = wrap_seconds(0L);
+    unsigned int after;
+    oc_node_control c;
+    oc_node_status_snapshot s;
+    unsigned long start;
+    /* Raw tick arithmetic, as 1.0.23 did it: the count wraps exactly here. */
+    CHECK((unsigned long)((17895UL * 4320000UL + 1003UL * 3000UL + 2327UL) & 0xFFFFFFFFUL) == 0xFFFFFFFFUL);
+    CHECK((unsigned long)((17895UL * 4320000UL + 1003UL * 3000UL + 2328UL) & 0xFFFFFFFFUL) == 0UL);
+    /* The seconds base runs on through it. */
+    CHECK(at == before + 1UL);
+    CHECK(wrap_seconds(86400L) == at + 86400UL);
+    CHECK(oc_node_clock_seconds(0UL, 0UL, 49UL) == 0UL && oc_node_clock_seconds(0UL, 0UL, 50UL) == 1UL);
+    CHECK(oc_node_clock_seconds(1UL, 1UL, 50UL) == 86461UL);
+
+    /* Stop 10 s before the wrap: the LED gives up after 31 s, not never. */
+    stop_and_watch(-10L, 0L, &after);
+    CHECK(after == (unsigned int)OC_NODE_STOP_LIMIT_S + 1U);
+    /* An ordinary day, for comparison: the same. */
+    stop_and_watch(-30L * 86400L, 0L, &after);
+    CHECK(after == (unsigned int)OC_NODE_STOP_LIMIT_S + 1U);
+    /* Stop 1 s before, checked a day later in one go. */
+    oc_node_control_init(&c);
+    snap(&s, OC_NODE_STATE_ONLINE, "gateway.local", 18789U);
+    start = wrap_seconds(-1L);
+    (void)oc_node_control_click(&c, &s, &expected, 1, start);
+    snap(&s, OC_NODE_STATE_STOPPING, "gateway.local", 18789U);
+    (void)oc_node_control_tick(&c, &s, wrap_seconds(86400L));
+    CHECK(c.phase == OC_NODE_PHASE_IDLE && c.result == OC_NODE_REASON_STOP_TIMEOUT);
+    /* Not too early either: 30 s across the wrap is still within the limit. */
+    oc_node_control_init(&c);
+    snap(&s, OC_NODE_STATE_ONLINE, "gateway.local", 18789U);
+    start = wrap_seconds(-15L);
+    (void)oc_node_control_click(&c, &s, &expected, 1, start);
+    snap(&s, OC_NODE_STATE_STOPPING, "gateway.local", 18789U);
+    (void)oc_node_control_tick(&c, &s, wrap_seconds(15L));
+    CHECK(c.phase == OC_NODE_PHASE_STOPPING);
+    (void)oc_node_control_tick(&c, &s, wrap_seconds(16L));
+    CHECK(c.phase == OC_NODE_PHASE_IDLE && c.result == OC_NODE_REASON_STOP_TIMEOUT);
+    /* Start across the wrap: a node that never appears fails after 15 s. */
+    oc_node_control_init(&c);
+    snap(&s, OC_NODE_STATE_ABSENT, "", 0U);
+    start = wrap_seconds(-5L);
+    CHECK(oc_node_control_click(&c, &s, &expected, 1, start) == OC_NODE_ACTION_START);
+    (void)oc_node_control_tick(&c, &s, wrap_seconds(10L));
+    CHECK(c.phase == OC_NODE_PHASE_STARTING);
+    (void)oc_node_control_tick(&c, &s, wrap_seconds(11L));
+    CHECK(c.phase == OC_NODE_PHASE_IDLE && c.result == OC_NODE_REASON_START_FAILED);
+
+    /* The clock set back by an hour while stopping: the limit still ends
+     * in real time (here 30 s after the jump), it does not stand still
+     * for the hour. */
+    stop_and_watch(-30L * 86400L, 3600L, &after);
+    CHECK(after != 0U && after <= 5U + (unsigned int)OC_NODE_STOP_LIMIT_S + 1U);
+    /* Set back across the wrap itself (from 7 s after to before it). */
+    stop_and_watch(2L, 3600L, &after);
+    CHECK(after != 0U && after <= 5U + (unsigned int)OC_NODE_STOP_LIMIT_S + 1U);
+}
+
 int main(void)
 {
     expected.host = "GATEWAY.local";
@@ -298,6 +402,7 @@ int main(void)
     test_failures();
     test_text();
     test_follows_device_name();
+    test_clock_wrap();
     if (failures != 0U) {
         printf("test_node_status: %u of %u checks failed\n", failures, checks);
         return 1;

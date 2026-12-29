@@ -79,3 +79,8 @@ int oc_node_led_command(const char *script, char *output, size_t capacity)
     strcat(output, "\"");
     return 1;
 }
+
+int oc_node_led_tells(int said, int busy)
+{
+    return !busy && (said & 3) != 0;
+}

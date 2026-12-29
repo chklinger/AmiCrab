@@ -52,6 +52,13 @@
  * the Gateway's automatic title), not only the derivedTitle preview of the
  * first message. The Gateway never replaces a saved name automatically. */
 #define OC_CHAT_SESSION_NAMED 4096U
+/* hasActiveSubagentRun:true: the Gateway's live subagent registry reports
+ * that one or more linked child runs of this chat (subagents, linked helper
+ * chats) are working now, independent of the chat's own hasActiveRun. The
+ * Gateway derives it from live run owners on every list, never from a
+ * persisted status, and omits it when no child is working. Separate from
+ * RUNNING/IDLE, which describe only the chat's own run. */
+#define OC_CHAT_SESSION_CHILDREN_ACTIVE 8192U
 
 typedef enum oc_chat_state {
     OC_CHAT_STATE_UNKNOWN = 0,
@@ -135,11 +142,56 @@ oc_result oc_build_chat_history_page_request(
 #define OC_CHAT_HISTORY_PAGE_ENTRIES 200U
 
 /* One displayable message inside a decoded page's text buffer. */
+/* An idempotency key of a history message that is kept (longer ones are
+ * noted as present but never match). */
+#define OC_CHAT_HISTORY_KEY_CAPACITY 64U
+/* A loadable picture of a history message (0.9.31): its media source
+ * "media://inbound/<id>" and the message id (__openclaw.id) the Gateway's
+ * media route checks it against. */
+#define OC_CHAT_MEDIA_SOURCE_CAPACITY 128U
+#define OC_CHAT_MESSAGE_ID_CAPACITY 80U
+/* Pictures of one history message that are listed (0.9.32); a message
+ * naming more shows the rest as a count. */
+#define OC_CHAT_MEDIA_PER_MESSAGE 8U
+/* The media lists of one decoded page together. A page whose lists do not
+ * fit keeps the lists that did; the others' pictures show their mark. */
+#define OC_CHAT_HISTORY_MEDIA_BYTES 16384U
+
 typedef struct oc_chat_history_entry {
     /* __openclaw.seq; 0 when the Gateway sent none (or for a placeholder). */
     unsigned long seq;
     size_t offset;
     size_t length;
+    /* A user message (role "user"). */
+    int user;
+    /* Images of a user message: image blocks of its content, or the image
+     * facts of __openclaw.media (the installed Gateway: content "" and the
+     * pictures as media facts), whichever names more; never both added.
+     * A user message with images but no text is shown too. The first
+     * image's width and height when named, else 0. */
+    unsigned int images;
+    unsigned long image_width;
+    unsigned long image_height;
+    /* The message's idempotency key (__openclaw.idempotencyKey, else a
+     * top-level idempotencyKey; 0.9.31): has_key 1 when the message names
+     * one, key "" when it did not fit. */
+    int has_key;
+    char key[OC_CHAT_HISTORY_KEY_CAPACITY];
+    /*
+     * The image media facts of a user message (0.9.32: all of them, in
+     * order, at most OC_CHAT_MEDIA_PER_MESSAGE): media_count strings,
+     * each NUL-terminated, from page->media + media_offset. String i is
+     * the source picture i can be loaded from, or "" when it cannot: only
+     * a "media://inbound/<id>" source (id of letters, digits, '.', '_' and
+     * '-', not "." or "..") of image/png or image/jpeg is ever kept, never
+     * a URL, a path or anything else. message_id is the message's
+     * __openclaw.id when at least one source is kept; "" otherwise (and
+     * media_count is then 0).
+     */
+    unsigned int media_count;
+    size_t media_offset;
+    size_t media_bytes;
+    char message_id[OC_CHAT_MESSAGE_ID_CAPACITY];
 } oc_chat_history_entry;
 
 typedef struct oc_chat_history_page {
@@ -158,7 +210,13 @@ typedef struct oc_chat_history_page {
     int truncated;
     /* Messages replaced by a visible placeholder. */
     unsigned int skipped;
+    /* The entries' media lists (oc_chat_history_entry.media_offset). */
+    char media[OC_CHAT_HISTORY_MEDIA_BYTES];
+    size_t media_used;
 } oc_chat_history_page;
+
+/* String `index` of a media list of `count` strings; "" beyond it. */
+const char *oc_chat_media_at(const char *list, unsigned int count, unsigned int index);
 
 /*
  * Decodes one successful chat.history page. Each displayable user/assistant
@@ -168,6 +226,11 @@ typedef struct oc_chat_history_page {
  * to request_offset + messages when hasMore comes without nextOffset.
  * OC_BUFFER_TOO_SMALL means the token workspace or nesting limit overflowed.
  */
+/* A media source AmiCrab may ask the Gateway for: "media://inbound/<id>"
+ * (oc_chat_history_entry.media_source) and a message id. */
+int oc_chat_media_source_valid(const char *source);
+int oc_chat_message_id_valid(const char *id);
+
 oc_result oc_chat_decode_history_page(
     const char *json,
     size_t json_length,
@@ -217,6 +280,7 @@ oc_result oc_build_sessions_list_request(
  */
 oc_result oc_build_sessions_describe_request(char *output, size_t capacity,
     const char *request_id, const char *session_key);
+/* The answered key is compared as oc_chat_session_keys_match does. */
 oc_result oc_chat_decode_session_available(const char *json, size_t length,
     const char *request_id, oc_json_token *tokens, unsigned int capacity,
     const char *session_key, int *available);
@@ -314,6 +378,26 @@ oc_result oc_chat_decode_progress_event(
 oc_result oc_chat_decode_event_any(const char *json, size_t json_length, oc_chat_event *event);
 
 /*
+ * oc_chat_decode_event_any with the caller's token workspace instead of the
+ * small one on the stack (review A-05: a run's final with a large message).
+ * OC_BUFFER_TOO_SMALL when the frame does not fit even that workspace.
+ */
+oc_result oc_chat_decode_event_any_tokens(
+    const char *json,
+    size_t json_length,
+    oc_json_token *tokens,
+    unsigned int token_capacity,
+    oc_chat_event *event);
+
+/*
+ * 1 when json is a response frame (outermost "type":"res") to request_id
+ * (outermost "id"), read without a token workspace; members of the same
+ * name inside a payload never count. Lets a waiting request tell its own,
+ * possibly undecodable, answer from other frames (review A-03).
+ */
+int oc_chat_is_response_to(const char *json, size_t json_length, const char *request_id);
+
+/*
  * 1 for a decoded event that adds a visible reply to its chat: a terminal
  * "final" whose message carried display text. The Gateway omits message
  * for silent runs; deltas, aborts, errors, and empty finals are no reply
@@ -346,7 +430,8 @@ oc_result oc_build_sessions_messages_unsubscribe_request(
 
 /*
  * The outer per-connection seq of an event frame, read without tokenizing
- * (1), or 0 for other frames. Lets a long-lived connection keep its gap
+ * (1), or 0 for other frames and for event frames without an outermost seq
+ * (a seq inside the payload never counts). Lets a long-lived connection keep its gap
  * detection current for frames it does not otherwise decode.
  */
 int oc_chat_event_sequence(const char *json, size_t json_length, unsigned long *sequence);
@@ -378,8 +463,9 @@ typedef struct oc_chat_signal {
  * which client started the run. OC_OK for every event frame (kind NONE when
  * it does not concern the transcript), OC_INVALID_ARGUMENT for other frames,
  * OC_BUFFER_TOO_SMALL when a transcript event (session.message,
- * sessions.changed) or a frame of unknown layout did not fit the token
- * workspace; the caller then cannot rule out a missed message. Other events
+ * sessions.changed), a chat event that is not plainly a delta (it may end a
+ * run), or a frame of unknown layout did not fit the token workspace; the
+ * caller then cannot rule out a missed message or run end. Other events
  * (tick, health, presence, ...) are classified from the Gateway's frame
  * layout without parsing their payload; their outer seq still counts.
  */
@@ -430,6 +516,49 @@ oc_result oc_chat_decode_run_signal(
     oc_json_token *tokens,
     unsigned int token_capacity,
     oc_chat_run_signal *signal);
+
+/*
+ * Every reading of one chat or agent frame, from its head and a single
+ * token parse (review A-06), so the worker's readers share them instead of
+ * parsing the frame again each:
+ *
+ *   chat_result/event      oc_chat_decode_event_any_tokens (chat frames)
+ *   progress_result/...    oc_chat_decode_progress_event_any (agent frames;
+ *                          here with the caller's larger workspace)
+ *   run_result/run         oc_chat_decode_run_signal
+ *   session_result/...     oc_chat_decode_session_signal for session_key
+ *                          (OC_INVALID_ARGUMENT without a key)
+ *
+ * A reading that does not apply to the frame's kind is OC_INVALID_ARGUMENT.
+ * Each result equals the named decoder's with the same workspace. OC_OK
+ * when the frame is a chat or agent event; OC_INVALID_ARGUMENT for every
+ * other frame, which the decoders above then read as before.
+ */
+typedef struct oc_chat_stream_frame {
+    /* 1 for a chat frame, 0 for an agent frame. */
+    int chat_frame;
+    /* The outer seq read from the head (oc_chat_event_sequence). */
+    int has_sequence;
+    unsigned long sequence;
+    /* Token parses this classification cost (at most 1). */
+    unsigned int parses;
+    oc_result chat_result;
+    oc_chat_event event;
+    oc_result progress_result;
+    oc_chat_progress_event progress;
+    oc_result run_result;
+    oc_chat_run_signal run;
+    oc_result session_result;
+    oc_chat_signal session;
+} oc_chat_stream_frame;
+
+oc_result oc_chat_classify_stream_frame(
+    const char *json,
+    size_t json_length,
+    const char *session_key,
+    oc_json_token *tokens,
+    unsigned int token_capacity,
+    oc_chat_stream_frame *frame);
 
 /*
  * Decodes a successful chat.history response to request_id and writes the

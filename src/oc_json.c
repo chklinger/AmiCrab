@@ -400,12 +400,14 @@ static size_t oc_json_decode_unit(const char *json, int end, int *i, unsigned ch
     return 4U;
 }
 
-oc_json_result oc_json_copy_string_prefix(
+/* Decodes a string token; *nul (when given) reports a decoded U+0000. */
+static oc_json_result oc_json_copy_decoded(
     const char *json,
     const oc_json_token *token,
     char *output,
     size_t output_capacity,
-    int *truncated)
+    int *truncated,
+    int *nul)
 {
     size_t used;
     size_t lead;
@@ -421,6 +423,7 @@ oc_json_result oc_json_copy_string_prefix(
         size_t count;
         size_t k;
         count = oc_json_decode_unit(json, token->end, &i, bytes);
+        if (count == 1U && bytes[0] == 0U && nul != NULL) *nul = 1;
         if (used + count >= output_capacity) {
             if (truncated != NULL) *truncated = 1;
             break;
@@ -442,6 +445,16 @@ oc_json_result oc_json_copy_string_prefix(
     return OC_JSON_OK;
 }
 
+oc_json_result oc_json_copy_string_prefix(
+    const char *json,
+    const oc_json_token *token,
+    char *output,
+    size_t output_capacity,
+    int *truncated)
+{
+    return oc_json_copy_decoded(json, token, output, output_capacity, truncated, NULL);
+}
+
 oc_json_result oc_json_copy_string(
     const char *json,
     const oc_json_token *token,
@@ -450,7 +463,15 @@ oc_json_result oc_json_copy_string(
 {
     oc_json_result result;
     int truncated;
-    result = oc_json_copy_string_prefix(json, token, output, output_capacity, &truncated);
+    int nul;
+    nul = 0;
+    result = oc_json_copy_decoded(json, token, output, output_capacity, &truncated, &nul);
+    if (result == OC_JSON_OK && nul) {
+        /* A C string would silently end at \u0000: a path, command line,
+         * token or data field must not mean less than was sent (C-W3). */
+        output[0] = '\0';
+        return OC_JSON_INVALID;
+    }
     if (result == OC_JSON_OK && truncated) {
         output[0] = '\0';
         return OC_JSON_BUFFER_TOO_SMALL;

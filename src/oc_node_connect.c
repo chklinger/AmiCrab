@@ -196,3 +196,16 @@ oc_result oc_node_connect_parse_hello_auth(
     hello_auth->has_device_token = 1;
     return OC_OK;
 }
+
+oc_node_hello_step oc_node_connect_hello_step(
+    int device_record,
+    const char *stored_token,
+    const oc_node_hello_auth *hello_auth)
+{
+    if (hello_auth == NULL) return OC_NODE_HELLO_REJECT;
+    if (!device_record) return hello_auth->has_device_token ? OC_NODE_HELLO_STORE : OC_NODE_HELLO_REJECT;
+    if (!hello_auth->has_device_token) return OC_NODE_HELLO_KEEP;
+    if (stored_token == NULL) return OC_NODE_HELLO_REJECT;
+    return strcmp(stored_token, hello_auth->device_token) == 0 ? OC_NODE_HELLO_KEEP
+                                                               : OC_NODE_HELLO_ROTATE;
+}

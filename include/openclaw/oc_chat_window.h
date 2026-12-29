@@ -32,6 +32,15 @@ enum {
     OC_GID_ABORT,
     OC_GID_CLEAR,
     OC_GID_NODE_LED,
+    /* The screenshot row below the composer (0.9.27): what the open chat's
+     * unsent message carries, Screenshot, and Remove. */
+    OC_GID_ATTACH,
+    OC_GID_SHOT,
+    OC_GID_ATTACH_REMOVE,
+    /* File... (0.9.35): the file requester; files also come by drag & drop. */
+    OC_GID_FILE,
+    /* The Gateway terminal (1.0.17): opens one more terminal window. */
+    OC_GID_TERMINAL,
     OC_GID_LAST
 };
 
@@ -78,6 +87,62 @@ typedef struct oc_chat_window_layout {
 int oc_chat_window_layout_for(const oc_chat_window_screen *screen,
     const oc_chat_window_saved *saved, oc_chat_window_layout *layout);
 
+/*
+ * The composer's first shown line as texteditor.gadget reports it
+ * (GA_TEXTEDITOR_Prop_First, Prop_Entries, Prop_Visible, all in lines).
+ * After Return and Backspace on a scrolled composer the gadget can keep a
+ * first line outside 0 .. entries - visible (seen: 0xffffffff with 4 of 4
+ * lines, 4 with 6 of 4) while the text is drawn from the clamped line; its
+ * cursor is then drawn that many lines off, a full line below the text.
+ * Returns 1 and the line to set when first is out of range, else 0.
+ */
+int oc_chat_composer_first_fix(unsigned long first, unsigned long entries,
+    unsigned long visible, unsigned long *fixed);
+
+/*
+ * Between two looks at the composer (prev_first and prev_entries, then
+ * first and entries): 1 when lines were removed and the gadget's first
+ * line moved up with them. texteditor.gadget then can keep painting the
+ * old lines one line further down than its first line and cursor (0.9.31
+ * native proof: Return three times, Backspace four times, 7 lines from
+ * line 2 became 4 lines from line 0 painted from line 1), so the cursor
+ * stands a line below the place where typing goes on. Out-of-range first
+ * lines are oc_chat_composer_first_fix's.
+ */
+int oc_chat_composer_shrunk(unsigned long prev_first, unsigned long prev_entries,
+    unsigned long first, unsigned long entries);
+
+/*
+ * Every view of the composer that was seen, in order: the gadget's own
+ * notifications (ICA_TARGET ICTARGET_IDCMP; one per change, carrying only
+ * the attributes that changed) and the window's own looks. A single look
+ * per wakeup misses the step in between when keys come faster than the
+ * wakeups (0.9.32, PiStorm: Return, Return, Backspace at the end of long
+ * prose went 6 lines from line 1, 8 from line 3, 7 from line 1; looked at
+ * only before and after, nothing seemed removed). A shrink between any two
+ * views (oc_chat_composer_shrunk, from the last view before values began
+ * to fall: also when lines and first line are notified apart) stays
+ * pending until taken, and so do lines removed in a view whose first line
+ * moved down (texteditor.gadget 47.69 at a quick Return, Return,
+ * Backspace: 9 lines from line 4, then 8 lines from line 5).
+ */
+typedef struct oc_chat_composer_track {
+    int valid;
+    unsigned long first;
+    unsigned long entries;
+    unsigned long base_first;
+    unsigned long base_entries;
+    int pending;
+} oc_chat_composer_track;
+
+void oc_chat_composer_track_reset(oc_chat_composer_track *track);
+/* has_first / has_entries: whether the view carries that attribute; a
+ * missing one keeps its last value. Nothing is judged before both are known. */
+void oc_chat_composer_track_note(oc_chat_composer_track *track, int has_first,
+    unsigned long first, int has_entries, unsigned long entries);
+/* 1 once per shrink seen since the last take. */
+int oc_chat_composer_track_take(oc_chat_composer_track *track);
+
 /* What the locked controls depend on. */
 typedef struct oc_chat_controls_input {
     /* A command, one-shot worker or closing session runs, or the history
@@ -89,12 +154,19 @@ typedef struct oc_chat_controls_input {
     int check_restored_chat;
     /* The read-only archive is shown. */
     int archive_view;
-    /* The open chat has a message in flight (Abbrechen acts on it). */
+    /* The open chat has a message on the Gateway's side (Abbrechen acts
+     * on it; a held one does not count since #122). */
     int own_message_active;
+    /* A screenshot is under way (Abbrechen stops it). */
+    int shot_active;
+    /* The open chat's unsent message carries a picture (Remove acts on it). */
+    int draft_picture;
+    /* The file requester is open (0.9.35): no second one. */
+    int file_picking;
 } oc_chat_controls_input;
 
 /* The controls that follow the state, in the order they are applied. */
-#define OC_CHAT_CONTROLS 9U
+#define OC_CHAT_CONTROLS 12U
 extern const unsigned int oc_chat_controls[OC_CHAT_CONTROLS];
 
 /* disabled[i] for oc_chat_controls[i]: 1 locked, 0 usable. */

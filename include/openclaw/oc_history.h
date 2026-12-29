@@ -27,7 +27,27 @@ typedef struct oc_history_item {
     unsigned long seq;
     char *text;
     size_t length;
+    /* From the page entry (oc_chat_history_entry): a user message, its
+     * image blocks and the first image's size (0 when not named). */
+    int user;
+    unsigned int images;
+    unsigned long image_width;
+    unsigned long image_height;
+    /* The message's idempotency key (oc_chat_history_entry). */
+    int has_key;
+    char key[OC_CHAT_HISTORY_KEY_CAPACITY];
+    /* The message's pictures that may be loaded (oc_chat_history_entry,
+     * 0.9.32): media_count strings from media, which lives in the same
+     * allocation as text (behind it) and goes with it; NULL when none.
+     * oc_history_item_media reads one. message_id "" when none. */
+    const char *media;
+    unsigned int media_count;
+    char message_id[OC_CHAT_MESSAGE_ID_CAPACITY];
 } oc_history_item;
+
+/* The source picture `index` of the item may be loaded from; "" when it
+ * cannot be loaded (or there is no such picture). */
+const char *oc_history_item_media(const oc_history_item *item, unsigned int index);
 
 /*
  * Converts one NUL-terminated UTF-8 message into output, which holds
@@ -133,6 +153,41 @@ int oc_history_render(
     const oc_history_doc *doc,
     const char *prefix,
     const char *suffix,
+    char *output,
+    size_t capacity);
+
+/*
+ * The message text of an item ("<label>:\n<body>\n\n"): *start and
+ * *length name the body without its trailing line ends.
+ */
+void oc_history_item_body(const oc_history_item *item, size_t *start, size_t *length);
+
+/* Items with images (each may get a decoration). */
+size_t oc_history_image_items(const oc_history_doc *doc);
+/* Picture lines all items with images take when each shows at most
+ * per_item of its images and one line for the rest (0.9.32). */
+size_t oc_history_image_lines(const oc_history_doc *doc, unsigned int per_item);
+
+/*
+ * Writes at most capacity - 1 bytes (and a NUL) after the body of an item
+ * with images, each line ended by '\n'; returns the bytes written.
+ */
+typedef size_t (*oc_history_decorate)(void *user, const oc_history_item *item, char *output,
+    size_t capacity);
+
+/*
+ * oc_history_render, and after the body of every item with images the
+ * decoration (at most decoration_max bytes each), then the item's blank
+ * line: "<label>:\n<body>\n<decoration>\n". decorate NULL is
+ * oc_history_render.
+ */
+int oc_history_render_decorated(
+    const oc_history_doc *doc,
+    const char *prefix,
+    const char *suffix,
+    oc_history_decorate decorate,
+    void *user,
+    size_t decoration_max,
     char *output,
     size_t capacity);
 

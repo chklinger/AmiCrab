@@ -14,9 +14,11 @@
  * Resources and who owns them: opened by oc_chat_timer_amiga_open (a
  * partial open keeps what it got, so close releases exactly that), ended
  * by oc_chat_timer_amiga_close, which also ends a pending request. At most
- * one request is pending; arming while one is pending does nothing, so a
- * caller that wants a shorter delay cancels first. Without timer.device
- * nothing is armed and the window draws every live delta at once.
+ * one request is pending; arming while one is pending replaces it only
+ * when the new wish ends sooner (oc_chat_timer_sooner, DOS ticks), so the
+ * earliest wish wins and no caller cancels for a shorter delay (#28).
+ * Without timer.device nothing is armed and the window draws every live
+ * delta at once.
  *
  * The fields are private to src/oc_chat_timer_amiga.c; the struct is
  * public so that the window can embed it without an allocation.
@@ -27,6 +29,8 @@ typedef struct oc_chat_timer_amiga {
     struct timerequest *request;
     int open;
     int pending;
+    /* When the pending request ends (DOS ticks). */
+    unsigned long due;
 } oc_chat_timer_amiga;
 
 /* 1 when timer.device is open. */
@@ -36,7 +40,8 @@ void oc_chat_timer_amiga_close(oc_chat_timer_amiga *timer);
 int oc_chat_timer_amiga_is_open(const oc_chat_timer_amiga *timer);
 /* The signal to Wait() for; 0 without timer.device. */
 ULONG oc_chat_timer_amiga_sigmask(const oc_chat_timer_amiga *timer);
-/* Sends a request for ticks (1/50 s) unless closed or one is pending. */
+/* The timer fires within ticks (1/50 s) from now: sends a request unless
+ * closed or one pending ends no later (then that one stays). */
 void oc_chat_timer_amiga_arm(oc_chat_timer_amiga *timer, unsigned long ticks);
 /* Aborts and collects a pending request. */
 void oc_chat_timer_amiga_cancel(oc_chat_timer_amiga *timer);

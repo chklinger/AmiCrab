@@ -154,6 +154,14 @@ static void test_send_abort(void)
         OC_CHAT_SEND_RESULT_ACCEPTED) == OC_CHAT_SEND_RESULT_ACCEPTED);
     CHECK(oc_ce_run_ends(OC_CHAT_RUN_EVENT_FINAL) && oc_ce_run_ends(OC_CHAT_RUN_EVENT_ABORTED) &&
         oc_ce_run_ends(OC_CHAT_RUN_EVENT_ERROR));
+    /* #26 (review A-09): only the Gateway's refusal of sessions.describe
+     * lets a restored chat load unchecked. */
+    CHECK(oc_ce_describe_skipped(OC_WORKER_OUTCOME_FAILED, 1));
+    CHECK(!oc_ce_describe_skipped(OC_WORKER_OUTCOME_FAILED, 0));
+    CHECK(!oc_ce_describe_skipped(OC_WORKER_OUTCOME_CANCELLED, 1));
+    CHECK(!oc_ce_describe_skipped(OC_WORKER_OUTCOME_CANCELLED, 0));
+    CHECK(!oc_ce_describe_skipped(OC_WORKER_OUTCOME_COMPLETED, 0));
+    CHECK(!oc_ce_describe_skipped(OC_WORKER_OUTCOME_COMPLETED, 1));
     CHECK(!oc_ce_run_ends(OC_CHAT_RUN_EVENT_ACTIVITY) && !oc_ce_run_ends(OC_CHAT_RUN_EVENT_ACCEPTED) &&
         !oc_ce_run_ends(OC_CHAT_RUN_EVENT_REJECTED));
 }
@@ -261,15 +269,39 @@ static void test_list_jobs(void)
     plan = plan_of(&input);
     CHECK(plan.merge && plan.action == OC_CE_ACTION_FAILED && plan.append_error);
     CHECK(plan.status == OC_CE_STATUS_TEXT && plan.status_id == MSG_ERROR);
-    /* The archive cannot be listed (older Gateway). */
+    /* The archive cannot be listed: an older Gateway refuses it (ok:false). */
     input.sessions_archived = 1;
     input.sessions_loaded = 0;
+    input.request_refused = 1;
     plan = plan_of(&input);
     CHECK(plan.action == OC_CE_ACTION_ARCHIVE_UNAVAILABLE && !plan.merge);
     CHECK(plan.status == OC_CE_STATUS_ERROR && plan.status_id == MSG_ARCHIVE_NOT_LOADED);
+    /* #27 (review A-17): a timeout or lost connection of the archive list
+     * is no "archive not available"; it ends like any failed list. */
+    input.request_refused = 0;
+    plan = plan_of(&input);
+    CHECK(plan.action == OC_CE_ACTION_FAILED && plan.append_error && !plan.merge);
+    CHECK(plan.status == OC_CE_STATUS_TEXT && plan.status_id == MSG_ERROR);
+    /* Unreachable before anything loaded: the usual automatic retry. */
+    input.history_pages = 0U;
+    input.connect_failed = 1;
+    plan = plan_of(&input);
+    CHECK(plan.action == OC_CE_ACTION_RECONNECT);
+    input.history_pages = 1U;
+    input.connect_failed = 0;
+    /* Cancelled, even with a refusal left from before: cancelled. */
     input.outcome = OC_WORKER_OUTCOME_CANCELLED;
     plan = plan_of(&input);
-    CHECK(plan.action == OC_CE_ACTION_ARCHIVE_UNAVAILABLE);
+    CHECK(plan.action == OC_CE_ACTION_CANCELLED && plan.status_id == MSG_CANCELLED);
+    input.request_refused = 1;
+    plan = plan_of(&input);
+    CHECK(plan.action == OC_CE_ACTION_CANCELLED);
+    /* The active list's refusal stays an ordinary failure. */
+    input = input_of(OC_CHAT_AMIGA_JOB_SESSIONS, OC_WORKER_OUTCOME_FAILED);
+    input.sessions_loaded = 0;
+    input.request_refused = 1;
+    plan = plan_of(&input);
+    CHECK(plan.action == OC_CE_ACTION_FAILED);
     /* ARCHIVE: the result first, then merge or only rebuild; no status. */
     input = input_of(OC_CHAT_AMIGA_JOB_ARCHIVE, OC_WORKER_OUTCOME_COMPLETED);
     plan = plan_of(&input);

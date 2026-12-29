@@ -351,6 +351,256 @@ static void test_subscription_and_sequence(void)
         "responses carry no event seq");
     event = "{\"type\":\"event\",\"event\":\"tick\",\"payload\":{}}";
     expect_true(!oc_chat_event_sequence(event, strlen(event), &sequence), "event without seq");
+    /* Review A-01: targeted frames carry no outer seq; the payload's seq
+     * (chat, agent, session.message "__openclaw") is something else. */
+    event = "{\"type\":\"event\",\"event\":\"chat\",\"payload\":{\"runId\":\"r\","
+        "\"sessionKey\":\"agent:main:main\",\"seq\":77,\"state\":\"delta\"}}";
+    expect_true(!oc_chat_event_sequence(event, strlen(event), &sequence),
+        "chat payload seq is not the outer seq");
+    event = "{\"type\":\"event\",\"event\":\"session.message\",\"payload\":{\"sessionKey\":"
+        "\"agent:main:main\",\"message\":{\"__openclaw\":{\"id\":\"m1\",\"seq\":512}}}}";
+    expect_true(!oc_chat_event_sequence(event, strlen(event), &sequence),
+        "session.message __openclaw seq is not the outer seq");
+    event = "{\"type\":\"event\",\"event\":\"agent\",\"payload\":{\"seq\":3,\"data\":[{\"seq\":4}]},"
+        "\"seq\":43,\"stateVersion\":{\"presence\":2,\"seq\":8},\"recipientProfileId\":\"p\"}";
+    sequence = 0UL;
+    expect_true(oc_chat_event_sequence(event, strlen(event), &sequence) && sequence == 43UL,
+        "outer seq before stateVersion and recipient");
+    event = "{\"type\":\"event\",\"event\":\"agent\",\"payload\":{\"text\":\"}\\\"seq\\\":5\"},"
+        "\"seq\" : 44 }";
+    sequence = 0UL;
+    expect_true(oc_chat_event_sequence(event, strlen(event), &sequence) && sequence == 44UL,
+        "brace and seq inside a string do not end the payload");
+    event = "{\"type\":\"event\",\"event\":\"agent\",\"payload\":{},\"seq\":\"45\"}";
+    expect_true(!oc_chat_event_sequence(event, strlen(event), &sequence), "non-numeric outer seq");
+    event = "{\"type\":\"event\",\"event\":\"agent\",\"payload\":{\"seq\":3";
+    expect_true(!oc_chat_event_sequence(event, strlen(event), &sequence), "cut frame has no seq");
+}
+
+/* Review A-03: a waiting request tells its own answer from other frames. */
+static void test_response_identity(void)
+{
+    const char *frame;
+    frame = "{\"type\":\"res\",\"id\":\"12\",\"ok\":true,\"payload\":{}}";
+    expect_true(oc_chat_is_response_to(frame, strlen(frame), "12"), "own response recognised");
+    expect_true(!oc_chat_is_response_to(frame, strlen(frame), "1") &&
+        !oc_chat_is_response_to(frame, strlen(frame), "123"), "id compares whole");
+    frame = "{\"ok\":false,\"id\":\"12\",\"error\":{\"message\":\"x\"},\"type\":\"res\"}";
+    expect_true(oc_chat_is_response_to(frame, strlen(frame), "12"), "member order does not matter");
+    frame = "{\"type\":\"event\",\"event\":\"chat\",\"payload\":{\"type\":\"res\",\"id\":\"12\"},\"seq\":3}";
+    expect_true(!oc_chat_is_response_to(frame, strlen(frame), "12"),
+        "an event whose payload holds the id is foreign");
+    frame = "{\"type\":\"res\",\"id\":\"7\",\"ok\":true,\"payload\":{\"id\":\"12\"}}";
+    expect_true(!oc_chat_is_response_to(frame, strlen(frame), "12"),
+        "another response whose payload holds the id is foreign");
+    expect_true(!oc_chat_is_response_to(frame, strlen(frame), "") &&
+        !oc_chat_is_response_to(NULL, 0U, "12"), "invalid arguments");
+}
+
+/* Review A-05: a run's final with a large message ends the run when the
+ * caller's large workspace is used. */
+static void test_large_final(void)
+{
+    char *end;
+    unsigned int i;
+    oc_chat_event event;
+    end = big_json;
+    *end = '\0';
+    append_text(&end, "{\"type\":\"event\",\"event\":\"chat\",\"payload\":{\"runId\":\"run-9\","
+        "\"sessionKey\":\"agent:main:main\",\"seq\":12,\"state\":\"final\","
+        "\"message\":{\"role\":\"assistant\",\"content\":[");
+    for (i = 0U; i < 200U; i++) {
+        if (i != 0U) append_text(&end, ",");
+        append_text(&end, "{\"type\":\"text\",\"text\":\"Teil ");
+        append_uint(&end, i);
+        append_text(&end, " \"}");
+    }
+    append_text(&end, "]}}}");
+    expect_true(oc_chat_decode_event_any(big_json, strlen(big_json), &event) != OC_OK,
+        "large final exceeds the small workspace");
+    expect_true(oc_chat_decode_event_any_tokens(big_json, strlen(big_json), tokens, 16384U,
+        &event) == OC_OK && event.state == OC_CHAT_STATE_FINAL &&
+        strcmp(event.run_id, "run-9") == 0 && strcmp(event.session_key, "agent:main:main") == 0 &&
+        strncmp(event.text, "Teil 0 ", 7U) == 0, "large final decodes in the large workspace");
+    expect_true(oc_chat_decode_event_any_tokens(big_json, strlen(big_json), tokens, 64U,
+        &event) == OC_BUFFER_TOO_SMALL, "too small workspace is reported as such");
+    expect_true(oc_chat_decode_event_any_tokens("{\"type\":\"event\",\"event\":\"tick\",\"payload\":{}}",
+        44U, tokens, 16384U, &event) == OC_INVALID_ARGUMENT, "other events are no chat event");
+}
+
+/*
+ * #25 (review A-06): one classification of a chat or agent frame gives
+ * every reading the worker's frame readers need, each equal to its own
+ * decoder with the same workspace, for one parse.
+ */
+static oc_chat_stream_frame stream_frame;
+static oc_chat_event reference_event;
+static oc_chat_progress_event reference_progress;
+
+/* "name: what" into label, cut to its capacity (C89 has no snprintf). */
+static void make_label(char *label, size_t capacity, const char *name, const char *what)
+{
+    label[0] = '\0';
+    strncat(label, name, capacity - 1U);
+    strncat(label, what, capacity - 1U - strlen(label));
+}
+
+static void expect_same_readings(const char *json, size_t length, unsigned int capacity,
+    const char *key, const char *name)
+{
+    oc_chat_run_signal run;
+    oc_chat_signal signal;
+    oc_result result;
+    unsigned long sequence;
+    int has_sequence;
+    char label[160];
+    make_label(label, sizeof(label), name, ": is a stream frame");
+    expect_true(oc_chat_classify_stream_frame(json, length, key, tokens, capacity,
+        &stream_frame) == OC_OK && stream_frame.parses == 1U, label);
+    sequence = 0UL;
+    has_sequence = oc_chat_event_sequence(json, length, &sequence);
+    make_label(label, sizeof(label), name, ": outer seq");
+    expect_true(stream_frame.has_sequence == has_sequence &&
+        (!has_sequence || stream_frame.sequence == sequence), label);
+    if (stream_frame.chat_frame) {
+        result = oc_chat_decode_event_any_tokens(json, length, tokens, capacity, &reference_event);
+        make_label(label, sizeof(label), name, ": chat event");
+        expect_true(stream_frame.chat_result == result && (result != OC_OK ||
+            memcmp(&stream_frame.event, &reference_event, sizeof(reference_event)) == 0), label);
+        make_label(label, sizeof(label), name, ": no agent item");
+        expect_true(stream_frame.progress_result == OC_INVALID_ARGUMENT, label);
+    } else {
+        /* That decoder has its own 256-token workspace; the worker's is
+         * larger, so only an equal or larger one must give the same item. */
+        result = capacity >= 256U
+            ? oc_chat_decode_progress_event_any(json, length, &reference_progress)
+            : OC_INVALID_ARGUMENT;
+        make_label(label, sizeof(label), name, ": agent item");
+        expect_true(stream_frame.progress_result == result && (result != OC_OK ||
+            memcmp(&stream_frame.progress, &reference_progress, sizeof(reference_progress)) == 0),
+            label);
+        make_label(label, sizeof(label), name, ": no chat event");
+        expect_true(stream_frame.chat_result == OC_INVALID_ARGUMENT, label);
+    }
+    result = oc_chat_decode_run_signal(json, length, tokens, capacity, &run);
+    make_label(label, sizeof(label), name, ": run signal");
+    expect_true(stream_frame.run_result == result &&
+        memcmp(&stream_frame.run, &run, sizeof(run)) == 0, label);
+    result = oc_chat_decode_session_signal(json, length, key, tokens, capacity, &signal);
+    make_label(label, sizeof(label), name, ": session signal");
+    expect_true(stream_frame.session_result == result && (result == OC_INVALID_ARGUMENT ||
+        memcmp(&stream_frame.session, &signal, sizeof(signal)) == 0), label);
+}
+
+static void test_stream_frame(void)
+{
+    static const char *const frames[] = {
+        ("{\"type\":\"event\",\"event\":\"chat\",\"payload\":{\"runId\":\"r1\",\"sessionKey\":"
+            "\"agent:main:main\",\"seq\":2,\"state\":\"delta\",\"deltaText\":\"Hallo\"},\"seq\":41}"),
+        ("{\"type\":\"event\",\"event\":\"chat\",\"payload\":{\"runId\":\"r1\",\"sessionKey\":"
+            "\"agent:main:main\",\"seq\":3,\"state\":\"final\",\"message\":{\"role\":\"assistant\","
+            "\"content\":[{\"type\":\"text\",\"text\":\"Fertig\"}]}},\"seq\":42}"),
+        ("{\"type\":\"event\",\"event\":\"chat\",\"payload\":{\"runId\":\"r1\",\"sessionKey\":"
+            "\"agent:main:main\",\"seq\":3,\"state\":\"aborted\"}}"),
+        ("{\"type\":\"event\",\"event\":\"chat\",\"payload\":{\"runId\":\"r1\",\"sessionKey\":"
+            "\"agent:main:main\",\"seq\":3,\"state\":\"error\",\"errorMessage\":\"kaputt\"}}"),
+        ("{\"type\":\"event\",\"event\":\"chat\",\"payload\":{\"runId\":\"r2\",\"sessionKey\":"
+            "\"agent:main:other\",\"seq\":5,\"state\":\"delta\",\"deltaText\":\"x\"},\"seq\":43}"),
+        ("{\"type\":\"event\",\"event\":\"chat\",\"payload\":{\"runId\":\"r1\",\"sessionKey\":"
+            "\"agent:main:main\",\"seq\":3,\"state\":\"thinking\"}}"),
+        "{\"type\":\"event\",\"event\":\"chat\",\"payload\":{\"sessionKey\":\"agent:main:main\"}}",
+        ("{\"type\":\"event\",\"event\":\"agent\",\"payload\":{\"runId\":\"r1\",\"sessionKey\":"
+            "\"agent:main:main\",\"stream\":\"item\",\"seq\":7,\"data\":{\"kind\":\"preamble\","
+            "\"itemId\":\"i1\",\"progressText\":\"Ich schaue nach\"}},\"seq\":44}"),
+        ("{\"type\":\"event\",\"event\":\"agent\",\"payload\":{\"runId\":\"r1\",\"sessionKey\":"
+            "\"agent:main:main\",\"stream\":\"lifecycle\",\"seq\":1,\"data\":{\"phase\":\"start\"}}}"),
+        ("{\"type\":\"event\",\"event\":\"agent\",\"payload\":{\"runId\":\"r1\",\"sessionKey\":"
+            "\"agent:main:main\",\"stream\":\"lifecycle\",\"seq\":9,\"data\":{\"phase\":\"end\"}}}"),
+        ("{\"type\":\"event\",\"event\":\"agent\",\"payload\":{\"runId\":\"r3\",\"sessionKey\":"
+            "\"agent:main:other\",\"stream\":\"tool\",\"seq\":4,\"data\":{\"name\":\"exec\"}},\"seq\":45}"),
+        ("{\"type\":\"event\",\"event\":\"agent\",\"payload\":{\"runId\":\"r1\",\"sessionKey\":"
+            "\"agent:main:main\",\"stream\":\"error\",\"seq\":4}}")
+    };
+    static const char *const others[] = {
+        "{\"type\":\"event\",\"event\":\"tick\",\"payload\":{\"ts\":1},\"seq\":46}",
+        ("{\"type\":\"event\",\"event\":\"session.message\",\"payload\":{\"sessionKey\":"
+            "\"agent:main:main\",\"messageSeq\":8}}"),
+        "{\"type\":\"res\",\"id\":\"5\",\"ok\":true,\"payload\":{\"runId\":\"r1\"}}",
+        "{\"event\":\"chat\",\"type\":\"event\",\"payload\":{}}"
+    };
+    unsigned int i;
+    char *end;
+    for (i = 0U; i < sizeof(frames) / sizeof(frames[0]); i++) {
+        char name[48];
+        char *at;
+        char *number;
+        at = name;
+        *at = '\0';
+        append_text(&at, "stream frame ");
+        append_uint(&at, i);
+        number = at;
+        expect_same_readings(frames[i], strlen(frames[i]), 16384U, "agent:main:main", name);
+        append_text(&at, " without key");
+        expect_same_readings(frames[i], strlen(frames[i]), 16384U, "", name);
+        at = number;
+        append_text(&at, " small workspace");
+        expect_same_readings(frames[i], strlen(frames[i]), 6U, "agent:main:main", name);
+    }
+    for (i = 0U; i < sizeof(others) / sizeof(others[0]); i++) {
+        memset(&stream_frame, 0x5a, sizeof(stream_frame));
+        expect_true(oc_chat_classify_stream_frame(others[i], strlen(others[i]), "agent:main:main",
+            tokens, 16384U, &stream_frame) == OC_INVALID_ARGUMENT && stream_frame.parses == 0U,
+            "other frames are left to their decoders, unparsed");
+    }
+    /* A too large chat frame: unknown end unless plainly a delta. */
+    expect_true(oc_chat_classify_stream_frame(frames[1], strlen(frames[1]), "agent:main:main",
+        tokens, 6U, &stream_frame) == OC_OK && stream_frame.chat_result == OC_BUFFER_TOO_SMALL &&
+        stream_frame.run_result == OC_BUFFER_TOO_SMALL &&
+        stream_frame.session_result == OC_BUFFER_TOO_SMALL && stream_frame.session.has_sequence &&
+        stream_frame.session.sequence == 42UL, "too large final stays a possible run end");
+    expect_true(oc_chat_classify_stream_frame(frames[0], strlen(frames[0]), "agent:main:main",
+        tokens, 6U, &stream_frame) == OC_OK && stream_frame.session_result == OC_OK &&
+        stream_frame.session.kind == OC_CHAT_SIGNAL_NONE, "too large delta only loses its display");
+    /* The large final of review A-05 in one parse. */
+    end = big_json;
+    *end = '\0';
+    append_text(&end, "{\"type\":\"event\",\"event\":\"chat\",\"payload\":{\"runId\":\"run-9\","
+        "\"sessionKey\":\"agent:main:main\",\"seq\":12,\"state\":\"final\","
+        "\"message\":{\"role\":\"assistant\",\"content\":[");
+    for (i = 0U; i < 200U; i++) {
+        if (i != 0U) append_text(&end, ",");
+        append_text(&end, "{\"type\":\"text\",\"text\":\"Teil ");
+        append_uint(&end, i);
+        append_text(&end, " \"}");
+    }
+    append_text(&end, "]}},\"seq\":99}");
+    expect_same_readings(big_json, strlen(big_json), 16384U, "agent:main:main", "large final");
+    expect_true(stream_frame.chat_result == OC_OK && stream_frame.event.state == OC_CHAT_STATE_FINAL &&
+        stream_frame.run.kind == OC_CHAT_RUN_SIGNAL_END &&
+        stream_frame.session.kind == OC_CHAT_SIGNAL_RUN_END && stream_frame.sequence == 99UL,
+        "large final ends the run in every reading");
+    /* An agent item beyond the small decoder's workspace is read from the
+     * shared large parse (the small decoder alone could not). */
+    end = big_json;
+    *end = '\0';
+    append_text(&end, "{\"type\":\"event\",\"event\":\"agent\",\"payload\":{\"runId\":\"r1\","
+        "\"sessionKey\":\"agent:main:main\",\"stream\":\"item\",\"seq\":7,\"data\":{\"kind\":"
+        "\"answer_candidate\",\"itemId\":\"i9\",\"progressText\":\"Liste\",\"meta\":[");
+    for (i = 0U; i < 300U; i++) {
+        if (i != 0U) append_text(&end, ",");
+        append_uint(&end, i);
+    }
+    append_text(&end, "]}}}");
+    expect_true(oc_chat_decode_progress_event_any(big_json, strlen(big_json), &reference_progress) !=
+        OC_OK, "large agent item exceeds the small workspace");
+    expect_true(oc_chat_classify_stream_frame(big_json, strlen(big_json), "agent:main:main", tokens,
+        16384U, &stream_frame) == OC_OK && stream_frame.progress_result == OC_OK &&
+        strcmp(stream_frame.progress.item_id, "i9") == 0 &&
+        strcmp(stream_frame.progress.text, "Liste") == 0 &&
+        stream_frame.run.kind == OC_CHAT_RUN_SIGNAL_ACTIVE, "large agent item read once");
+    expect_true(oc_chat_classify_stream_frame(NULL, 0U, "k", tokens, 16384U, &stream_frame) ==
+        OC_INVALID_ARGUMENT && oc_chat_classify_stream_frame(frames[0], strlen(frames[0]), "k",
+        tokens, 0U, &stream_frame) == OC_INVALID_ARGUMENT, "invalid arguments");
 }
 
 static void test_restore_session(void)
@@ -379,6 +629,26 @@ static void test_restore_session(void)
         expect_true(i < 3U ? result == OC_OK && available == (i == 0U)
             : result != OC_OK, "restore distinguishes missing from invalid reply");
     }
+    /* Review A-03: the Gateway answers with the canonical key. */
+    {
+        const char *canonical;
+        oc_result result;
+        canonical = "{\"type\":\"res\",\"id\":\"d1\",\"ok\":true,\"payload\":{\"session\":"
+            "{\"key\":\"agent:main:main\"}}}";
+        available = -1;
+        result = oc_chat_decode_session_available(canonical, strlen(canonical), "d1",
+            tokens, 64U, "main", &available);
+        expect_true(result == OC_OK && available == 1, "describe answer to the alias main");
+        available = -1;
+        result = oc_chat_decode_session_available(canonical, strlen(canonical), "d1",
+            tokens, 64U, " Agent:Main:Main ", &available);
+        expect_true(result == OC_OK && available == 1, "describe answer to another spelling");
+        result = oc_chat_decode_session_available(canonical, strlen(canonical), "d1",
+            tokens, 64U, "agent:main:other", &available);
+        expect_true(result == OC_INVALID_ARGUMENT, "describe answer for another chat stays invalid");
+        expect_true(oc_chat_is_response_to(canonical, strlen(canonical), "d1"),
+            "undecodable own answer is recognised as own");
+    }
 }
 
 int main(void)
@@ -394,6 +664,7 @@ int main(void)
     const char *final_with_message;
     const char *commentary;
     test_subscription_and_sequence();
+    test_stream_frame();
     expect_true(oc_build_chat_history_request(output, sizeof(output), "h1",
         "agent:main:main", 25U, 196608U) == OC_OK, "history builds");
     expect_true(strstr(output, "\"method\":\"chat.history\"") != NULL &&
@@ -451,6 +722,8 @@ int main(void)
     test_create_session();
     test_rename_session();
     test_restore_session();
+    test_response_identity();
+    test_large_final();
     if (failures != 0U) return 1;
     printf("chat tests passed\n");
     return 0;

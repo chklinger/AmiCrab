@@ -59,10 +59,11 @@ static int find_run(const oc_chat_activity *activity, const char *key, const cha
     return -1;
 }
 
-static void add_run(
+static unsigned int add_run(
     oc_chat_activity *activity,
     const char *key,
     const char *run,
+    int children,
     unsigned long report,
     unsigned long now)
 {
@@ -84,13 +85,17 @@ static void add_run(
         activity->evicted++;
     }
     activity->runs[slot].used = 1;
+    activity->runs[slot].children = children;
+    activity->runs[slot].aggregate = 0;
     copy_into(activity->runs[slot].key, sizeof(activity->runs[slot].key), key);
     copy_into(activity->runs[slot].run, sizeof(activity->runs[slot].run), run);
     activity->runs[slot].seen = now;
     activity->runs[slot].report = report;
+    return slot;
 }
 
-/* Removes the run-less roster facts of key observed before report. */
+/* Removes the run-less roster facts of key's own run observed before
+ * report; a children fact is not the chat's run and stays. */
 static int drop_roster_facts(oc_chat_activity *activity, const char *key, unsigned long report)
 {
     unsigned int i;
@@ -99,8 +104,8 @@ static int drop_roster_facts(oc_chat_activity *activity, const char *key, unsign
     for (i = 0U; i < OC_CHAT_ACTIVITY_RUNS; i++) {
         oc_chat_activity_run *entry;
         entry = &activity->runs[i];
-        if (!entry->used || entry->run[0] != '\0' || entry->report >= report ||
-            !oc_chat_session_keys_match(entry->key, key))
+        if (!entry->used || entry->children || entry->run[0] != '\0' ||
+            entry->report >= report || !oc_chat_session_keys_match(entry->key, key))
             continue;
         entry->used = 0;
         changed = 1;
@@ -139,6 +144,75 @@ static void remember_end(oc_chat_activity *activity, const char *key, const char
     end->report = report;
 }
 
+static int any_children_fact(const oc_chat_activity *activity)
+{
+    unsigned int i;
+    for (i = 0U; i < OC_CHAT_ACTIVITY_RUNS; i++) {
+        if (activity->runs[i].used && activity->runs[i].children) return 1;
+    }
+    return 0;
+}
+
+/* A fact of key's own run (signal or roster), not a children fact. */
+/* #116: the other known runs of key take the aggregate; 1 if any. */
+static int pass_aggregate(oc_chat_activity *activity, const char *key)
+{
+    unsigned int i;
+    int passed;
+    passed = 0;
+    for (i = 0U; i < OC_CHAT_ACTIVITY_RUNS; i++) {
+        oc_chat_activity_run *entry;
+        entry = &activity->runs[i];
+        if (!entry->used || entry->children || !oc_chat_session_keys_match(entry->key, key))
+            continue;
+        entry->aggregate = 1;
+        passed = 1;
+    }
+    return passed;
+}
+
+static int own_fact(const oc_chat_activity *activity, const char *key)
+{
+    unsigned int i;
+    for (i = 0U; i < OC_CHAT_ACTIVITY_RUNS; i++) {
+        if (activity->runs[i].used && !activity->runs[i].children &&
+            oc_chat_session_keys_match(activity->runs[i].key, key))
+            return 1;
+    }
+    return 0;
+}
+
+/* A roster row of key says linked children work (1) or not (0). */
+static int roster_children(oc_chat_activity *activity, const char *key, int working,
+    unsigned long stamp, unsigned long now)
+{
+    unsigned int i;
+    int changed;
+    changed = 0;
+    for (i = 0U; i < OC_CHAT_ACTIVITY_RUNS; i++) {
+        oc_chat_activity_run *entry;
+        entry = &activity->runs[i];
+        if (!entry->used || !entry->children || !oc_chat_session_keys_match(entry->key, key))
+            continue;
+        if (working) {
+            /* Confirmed again. */
+            entry->seen = now;
+            if (stamp > entry->report) entry->report = stamp;
+            return 0;
+        }
+        /* No child works at the snapshot: a fact from an older (or the
+         * same) snapshot is over; one confirmed by a newer roster stays. */
+        if (entry->report > stamp) continue;
+        entry->used = 0;
+        activity->expired++;
+        changed = 1;
+    }
+    if (!working) return changed;
+    add_run(activity, key, "", 1, stamp, now);
+    activity->started++;
+    return 1;
+}
+
 int oc_chat_activity_signal(
     oc_chat_activity *activity,
     const char *key,
@@ -149,7 +223,22 @@ int oc_chat_activity_signal(
 {
     int slot;
     int changed;
-    if (activity == NULL || !usable(key, run) || run[0] == '\0') return 0;
+    int held;
+    if (activity == NULL || key == NULL || run == NULL) return 0;
+    /* Any run end (a helper's included, which is never stored) may be the
+     * last working child of a chat shown with a children fact: read the
+     * roster soon instead of waiting for the regular check. */
+    if (kind == OC_CHAT_RUN_SIGNAL_END && key[0] != '\0' && run[0] != '\0' &&
+        any_children_fact(activity))
+        activity->check_pending = 1;
+    /* A helper (subagent) run started: its parent's row will say so, and a
+     * parent that yields right after would otherwise leave no fact that
+     * ever asks for a roster. One check, only while no children fact is
+     * known (the regular check covers further parents). */
+    if (kind == OC_CHAT_RUN_SIGNAL_ACTIVE && run[0] != '\0' && run_key(key) &&
+        !any_children_fact(activity))
+        activity->check_pending = 1;
+    if (!usable(key, run) || run[0] == '\0') return 0;
     if (kind == OC_CHAT_RUN_SIGNAL_ACTIVE) {
         if (recently_ended(activity, key, run)) {
             activity->ignored++;
@@ -161,20 +250,35 @@ int oc_chat_activity_signal(
             activity->runs[slot].report = report;
             return 0;
         }
-        /* A concrete run replaces the chat's run-less roster fact. */
-        (void)drop_roster_facts(activity, key, report + 1UL);
-        add_run(activity, key, run, report, now);
+        /* A concrete run replaces the chat's run-less roster fact; the
+         * Gateway's aggregate behind that fact stays with it (#116). */
+        held = drop_roster_facts(activity, key, report + 1UL);
+        slot = (int)add_run(activity, key, run, 0, report, now);
+        activity->runs[slot].aggregate = held;
         activity->started++;
         return 1;
     }
     if (kind != OC_CHAT_RUN_SIGNAL_END) return 0;
     remember_end(activity, key, run, report);
     changed = drop_roster_facts(activity, key, report);
+    held = 0;
     slot = find_run(activity, key, run);
     if (slot >= 0) {
+        held = activity->runs[slot].aggregate;
         activity->runs[slot].used = 0;
         activity->finished++;
         changed = 1;
+    }
+    if (held) {
+        /* #116: another owner the aggregate counted may still work. Another
+         * known run of the chat takes the aggregate on; otherwise a run-less
+         * fact (this end's report, so only a later roster decides) waits
+         * for the check asked for now. */
+        if (!pass_aggregate(activity, key)) {
+            (void)add_run(activity, key, "", 0, report, now);
+            activity->held++;
+        }
+        activity->check_pending = 1;
     }
     return changed;
 }
@@ -218,29 +322,36 @@ int oc_chat_activity_roster(
         const char *key;
         key = entries[row].key;
         if (!usable(key, "")) continue;
+        /* Linked children, independent of the chat's own run state. */
+        if (roster_children(activity, key,
+                (entries[row].flags & OC_CHAT_SESSION_CHILDREN_ACTIVE) != 0U, stamp, now))
+            changed = 1;
         if ((entries[row].flags & (OC_CHAT_SESSION_RUNNING | OC_CHAT_SESSION_IDLE)) == 0U)
             continue;
         if ((entries[row].flags & OC_CHAT_SESSION_RUNNING) != 0U) {
             if (ended_after(activity, key, stamp)) continue;
-            if (oc_chat_activity_foreign(activity, key)) {
-                /* Confirmed again: the stale clock restarts. */
+            if (own_fact(activity, key)) {
+                /* Confirmed again: the stale clock restarts, and the
+                 * Gateway's aggregate now backs these runs (#116). */
                 for (i = 0U; i < OC_CHAT_ACTIVITY_RUNS; i++) {
-                    if (activity->runs[i].used &&
-                        oc_chat_session_keys_match(activity->runs[i].key, key))
+                    if (activity->runs[i].used && !activity->runs[i].children &&
+                        oc_chat_session_keys_match(activity->runs[i].key, key)) {
                         activity->runs[i].seen = now;
+                        activity->runs[i].aggregate = 1;
+                    }
                 }
                 continue;
             }
-            add_run(activity, key, "", stamp, now);
+            add_run(activity, key, "", 0, stamp, now);
             changed = 1;
             continue;
         }
-        /* Idle at the snapshot: what was seen before its request is over;
-         * later evidence stays. */
+        /* Own run idle at the snapshot: what was seen before its request is
+         * over; later evidence and the children fact stay. */
         for (i = 0U; i < OC_CHAT_ACTIVITY_RUNS; i++) {
             oc_chat_activity_run *entry;
             entry = &activity->runs[i];
-            if (!entry->used || entry->report > stamp ||
+            if (!entry->used || entry->children || entry->report > stamp ||
                 !oc_chat_session_keys_match(entry->key, key))
                 continue;
             entry->used = 0;
@@ -357,6 +468,26 @@ int oc_chat_activity_own(const oc_chat_outbox *box, const char *key)
     return 0;
 }
 
+oc_chat_activity_shown oc_chat_activity_state(
+    const oc_chat_activity *activity,
+    const oc_chat_outbox *box,
+    const char *key)
+{
+    unsigned int i;
+    int aggregate_only;
+    if (oc_chat_activity_own(box, key)) return OC_CHAT_ACTIVITY_KNOWN;
+    if (activity == NULL || key == NULL || key[0] == '\0') return OC_CHAT_ACTIVITY_NONE;
+    aggregate_only = 0;
+    for (i = 0U; i < OC_CHAT_ACTIVITY_RUNS; i++) {
+        const oc_chat_activity_run *entry;
+        entry = &activity->runs[i];
+        if (!entry->used || !oc_chat_session_keys_match(entry->key, key)) continue;
+        if (entry->children || entry->run[0] != '\0') return OC_CHAT_ACTIVITY_KNOWN;
+        aggregate_only = 1;
+    }
+    return aggregate_only ? OC_CHAT_ACTIVITY_UNIDENTIFIED : OC_CHAT_ACTIVITY_NONE;
+}
+
 int oc_chat_activity_running(
     const oc_chat_activity *activity,
     const oc_chat_outbox *box,
@@ -381,7 +512,13 @@ int oc_chat_activity_gate_pass(
 {
     unsigned int i;
     unsigned int slot;
-    if (gate == NULL || !usable(key, run) || run[0] == '\0') return 0;
+    int helper;
+    if (gate == NULL || key == NULL || run == NULL || key[0] == '\0' || run[0] == '\0' ||
+        !fits(key, OC_CHAT_OUTBOX_KEY_CAPACITY) || !fits(run, OC_CHAT_OUTBOX_RUN_CAPACITY))
+        return 0;
+    /* A subagent run is only a roster hint on the window side: its start
+     * once, its end, never its ongoing activity. */
+    helper = run_key(key);
     slot = OC_CHAT_ACTIVITY_RUNS;
     for (i = 0U; i < OC_CHAT_ACTIVITY_RUNS; i++) {
         if (gate->entries[i].used &&
@@ -396,8 +533,8 @@ int oc_chat_activity_gate_pass(
     }
     if (kind != OC_CHAT_RUN_SIGNAL_ACTIVE) return 0;
     if (slot < OC_CHAT_ACTIVITY_RUNS) {
-        if (now >= gate->entries[slot].reported &&
-            now - gate->entries[slot].reported < OC_CHAT_RUN_ACTIVITY_INTERVAL_S)
+        if (helper || (now >= gate->entries[slot].reported &&
+            now - gate->entries[slot].reported < OC_CHAT_RUN_ACTIVITY_INTERVAL_S))
             return 0;
         gate->entries[slot].reported = now;
         return 1;

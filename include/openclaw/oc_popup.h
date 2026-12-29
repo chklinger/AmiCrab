@@ -16,6 +16,10 @@
  * (IDCMP_INTUITICKS, about ten per second). */
 #define OC_POPUP_ITEMS 2U
 #define OC_POPUP_TIMEOUT_TICKS (30UL * 10UL)
+/* The same 30 s as a hard deadline of the menu's own timer.device request
+ * (DOS ticks, 50 per second; B-W10 #33). INTUITICKS only reach an active
+ * window: a menu that never became active would otherwise wait forever. */
+#define OC_POPUP_DEADLINE_TICKS (30UL * 50UL)
 
 /* Frame and padding: a title row, a separator, then one row per entry. */
 #define OC_POPUP_LINE_PAD 4
@@ -58,7 +62,8 @@ typedef enum oc_popup_event {
     OC_POPUP_INACTIVE = 6,    /* the pop-up lost activation */
     OC_POPUP_KEY = 7,         /* raw key code */
     OC_POPUP_TICK = 8,        /* IDCMP_INTUITICKS */
-    OC_POPUP_INTERRUPT = 9    /* a caller's signal (oc_popup_wake_split) */
+    OC_POPUP_INTERRUPT = 9,   /* a caller's signal (oc_popup_wake_split) */
+    OC_POPUP_DEADLINE = 10    /* the menu's own timer: OC_POPUP_DEADLINE_TICKS */
 } oc_popup_event;
 
 /* Raw key codes the menu reacts to. */
@@ -87,6 +92,8 @@ void oc_popup_start(oc_popup_state *state);
  * pop-up is drawn again). state->done ends the menu with state->result
  * (an entry index or -1). OC_POPUP_INTERRUPT always cancels (result -1,
  * interrupted 1): no choice is taken while the caller has news.
+ * OC_POPUP_DEADLINE always cancels too (result -1, not interrupted): it
+ * also ends a menu that never got activation, ticks or input.
  */
 int oc_popup_input(oc_popup_state *state, oc_popup_event event, int item,
     int outside, unsigned int key);

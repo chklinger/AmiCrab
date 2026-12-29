@@ -11,6 +11,7 @@ void oc_app_proof_box_line(FILE *file, const oc_app_proof_box *box)
 
 void oc_app_proof_view_geometry(FILE *file, const oc_app_view_report *report)
 {
+    unsigned int i;
     fprintf(file, "view %lu %lu %lu %d %d\n", report->first, report->total, report->visible,
         report->older_loading, report->follow);
     oc_app_proof_box_line(file, &report->boxes[0]);
@@ -20,8 +21,14 @@ void oc_app_proof_view_geometry(FILE *file, const oc_app_view_report *report)
     oc_app_proof_box_line(file, &report->boxes[3]);
     oc_app_proof_box_line(file, &report->boxes[4]);
     oc_app_proof_box_line(file, &report->boxes[5]);
+    oc_app_proof_box_line(file, &report->boxes[6]);
+    oc_app_proof_box_line(file, &report->boxes[7]);
+    for (i = 8U; i < OC_APP_PROOF_VIEW_BOXES; i++)
+        if (report->boxes[i].name != NULL) oc_app_proof_box_line(file, &report->boxes[i]);
     fprintf(file, "close %ld %ld 14 %ld\n", report->close_left, report->close_top,
         report->border_top);
+    fprintf(file, "window %ld %ld %ld %ld\n", report->close_left, report->close_top,
+        report->window_width, report->window_height);
     fprintf(file, "edits %lu %lu\n", report->edits, report->replacements);
     fprintf(file, "live %lu %lu\n", report->live_events, report->live_draws);
     fprintf(file, "paints %lu %lu\n", report->paints, report->lines);
@@ -31,6 +38,10 @@ void oc_app_proof_view_geometry(FILE *file, const oc_app_view_report *report)
     fprintf(file, "status %lu\n", report->status_draws);
     fprintf(file, "statustext %s\n", report->status_text != NULL ? report->status_text : "");
     fprintf(file, "jobs %lu\n", report->jobs);
+    if (report->pin) fprintf(file, "reply pin %lu", report->pin_line);
+    else fputs("reply pin -", file);
+    fprintf(file, " read %d news %d arrow %d\n", report->reading, report->news, report->arrow);
+    if (report->arrow) oc_app_proof_box_line(file, &report->arrow_box);
 }
 
 void oc_app_proof_view_line(FILE *file, const char *reason, unsigned long first,
@@ -38,6 +49,56 @@ void oc_app_proof_view_line(FILE *file, const char *reason, unsigned long first,
 {
     fprintf(file, "%s first=%lu total=%lu visible=%lu bottom=%d follow=%d\n", reason,
         first, total, visible, first == (total > visible ? total - visible : 0UL), follow);
+}
+
+static void top_row(FILE *file, const char *text, size_t length)
+{
+    size_t i;
+    if (text == NULL) length = 0U;
+    if (length > OC_APP_PROOF_TOP_BYTES) length = OC_APP_PROOF_TOP_BYTES;
+    for (i = 0U; i < length; i++) {
+        unsigned char byte;
+        byte = (unsigned char)text[i];
+        fputc(byte < 0x20U || byte == 0x7FU || byte == (unsigned char)'|' ? '.' : (int)byte, file);
+    }
+    fputc('|', file);
+}
+
+void oc_app_proof_view_top(FILE *file, const oc_app_view_report *report)
+{
+    fprintf(file, "top first=%lu hold=%d reply=%d |", report->first, report->hold,
+        report->reply_open);
+    top_row(file, report->top_text, report->top_length);
+    top_row(file, report->next_text, report->next_length);
+    fputc('\n', file);
+}
+
+void oc_app_proof_composer_trace_start(FILE *file, unsigned long tick, const char *app_version,
+    unsigned int gadget_version, unsigned int gadget_revision, unsigned int font_height,
+    long box_width, long box_height)
+{
+    fprintf(file, "%lu start app=%s gadget=%u.%u font=%u box=%ldx%ld\n", tick,
+        app_version != NULL ? app_version : "", gadget_version, gadget_revision, font_height,
+        box_width, box_height);
+}
+
+void oc_app_proof_composer_trace(FILE *file, unsigned long tick, const char *event,
+    const unsigned long view[5], unsigned int present)
+{
+    static const char *const names[5] = { "x", "y", "first", "entries", "visible" };
+    unsigned int i;
+    fprintf(file, "%lu %s", tick, event);
+    for (i = 0U; i < 5U; i++) {
+        if ((present & (1U << i)) != 0U) fprintf(file, " %s=%lu", names[i], view[i]);
+        else fprintf(file, " %s=-", names[i]);
+    }
+    fputc('\n', file);
+}
+
+void oc_app_proof_composer_trace_point(FILE *file, unsigned long tick, const char *event,
+    long x, long y)
+{
+    fprintf(file, "%lu %s %ld %ld\n", tick, event, x, y);
 }
 
 void oc_app_proof_composer_line(FILE *file, const unsigned long view[5], unsigned long layouts,

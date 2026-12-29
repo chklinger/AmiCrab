@@ -24,6 +24,12 @@ void oc_history_free(oc_history_doc *doc)
     oc_history_init(doc);
 }
 
+const char *oc_history_item_media(const oc_history_item *item, unsigned int index)
+{
+    if (item == NULL || item->media == NULL || item->message_id[0] == '\0') return "";
+    return oc_chat_media_at(item->media, item->media_count, index);
+}
+
 static int keep_older(const oc_history_doc *doc, unsigned long seq)
 {
     return seq == 0UL || doc->oldest_seq == 0UL || seq < doc->oldest_seq;
@@ -60,7 +66,8 @@ static oc_history_result build_items(
         char *copy;
         entry = &page->entries[i];
         if (filter_doc != NULL && !keep_older(filter_doc, entry->seq)) continue;
-        copy = (char *)malloc(entry->length + 1U);
+        /* The text, then its media list (both freed with the text). */
+        copy = (char *)malloc(entry->length + 1U + entry->media_bytes);
         if (copy == NULL) {
             free_items(items + before, count);
             free(items);
@@ -70,7 +77,7 @@ static oc_history_result build_items(
         copy[entry->length] = '\0';
         if (convert != NULL) {
             char *converted;
-            converted = (char *)malloc(entry->length + 1U);
+            converted = (char *)malloc(entry->length + 1U + entry->media_bytes);
             if (converted == NULL || !convert(copy, converted, entry->length + 1U)) {
                 free(converted);
                 free(copy);
@@ -82,6 +89,22 @@ static oc_history_result build_items(
             copy = converted;
         }
         items[before + count].seq = entry->seq;
+        items[before + count].user = entry->user;
+        items[before + count].images = entry->images;
+        items[before + count].image_width = entry->image_width;
+        items[before + count].image_height = entry->image_height;
+        items[before + count].has_key = entry->has_key;
+        memcpy(items[before + count].key, entry->key, sizeof(entry->key));
+        items[before + count].media = NULL;
+        items[before + count].media_count = 0U;
+        if (entry->media_count != 0U && entry->media_bytes != 0U &&
+            entry->media_offset + entry->media_bytes <= page->media_used) {
+            memcpy(copy + entry->length + 1U, page->media + entry->media_offset, entry->media_bytes);
+            items[before + count].media = copy + entry->length + 1U;
+            items[before + count].media_count = entry->media_count;
+        }
+        memcpy(items[before + count].message_id, entry->message_id, sizeof(entry->message_id));
+        if (items[before + count].media == NULL) items[before + count].message_id[0] = '\0';
         items[before + count].text = copy;
         items[before + count].length = strlen(copy);
         bytes += items[before + count].length;
@@ -292,6 +315,102 @@ int oc_history_render(
         if (doc->items[i].length >= capacity - used) return 0;
         memcpy(output + used, doc->items[i].text, doc->items[i].length);
         used += doc->items[i].length;
+    }
+    length = strlen(suffix);
+    if (length >= capacity - used) return 0;
+    memcpy(output + used, suffix, length + 1U);
+    return 1;
+}
+
+void oc_history_item_body(const oc_history_item *item, size_t *start, size_t *length)
+{
+    size_t begin;
+    size_t end;
+    *start = 0U;
+    *length = 0U;
+    if (item == NULL || item->text == NULL) return;
+    begin = 0U;
+    while (begin < item->length && item->text[begin] != '\n') begin++;
+    if (begin < item->length) begin++;
+    end = item->length;
+    while (end > begin && item->text[end - 1U] == '\n') end--;
+    *start = begin;
+    *length = end - begin;
+}
+
+size_t oc_history_image_items(const oc_history_doc *doc)
+{
+    size_t i;
+    size_t count;
+    count = 0U;
+    if (doc == NULL) return 0U;
+    for (i = 0U; i < doc->count; i++)
+        if (doc->items[i].images != 0U) count++;
+    return count;
+}
+
+size_t oc_history_image_lines(const oc_history_doc *doc, unsigned int per_item)
+{
+    size_t i;
+    size_t lines;
+    lines = 0U;
+    if (doc == NULL) return 0U;
+    for (i = 0U; i < doc->count; i++) {
+        unsigned int images;
+        images = doc->items[i].images;
+        if (images == 0U) continue;
+        lines += images > per_item ? (size_t)per_item + 1U : (size_t)images;
+    }
+    return lines;
+}
+
+int oc_history_render_decorated(
+    const oc_history_doc *doc,
+    const char *prefix,
+    const char *suffix,
+    oc_history_decorate decorate,
+    void *user,
+    size_t decoration_max,
+    char *output,
+    size_t capacity)
+{
+    size_t used;
+    size_t length;
+    size_t i;
+    if (decorate == NULL) return oc_history_render(doc, prefix, suffix, output, capacity);
+    if (doc == NULL || output == NULL || capacity == 0U) return 0;
+    if (prefix == NULL) prefix = "";
+    if (suffix == NULL) suffix = "";
+    length = strlen(prefix);
+    if (length >= capacity) return 0;
+    memcpy(output, prefix, length);
+    used = length;
+    for (i = 0U; i < doc->count; i++) {
+        const oc_history_item *item;
+        size_t keep;
+        size_t room;
+        size_t added;
+        item = &doc->items[i];
+        if (item->images == 0U) {
+            if (item->length >= capacity - used) return 0;
+            memcpy(output + used, item->text, item->length);
+            used += item->length;
+            continue;
+        }
+        /* The text up to its last line end, the decoration, the blank line. */
+        keep = item->length;
+        while (keep != 0U && item->text[keep - 1U] == '\n') keep--;
+        if (keep + 2U >= capacity - used) return 0;
+        memcpy(output + used, item->text, keep);
+        used += keep;
+        output[used++] = '\n';
+        room = capacity - used;
+        if (room > decoration_max + 1U) room = decoration_max + 1U;
+        added = decorate(user, item, output + used, room);
+        if (added >= room) return 0;
+        used += added;
+        if (used + 1U >= capacity) return 0;
+        output[used++] = '\n';
     }
     length = strlen(suffix);
     if (length >= capacity - used) return 0;

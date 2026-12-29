@@ -70,15 +70,6 @@ oc_result oc_gateway_hello_received(oc_gateway *gateway)
     return OC_OK;
 }
 
-void oc_gateway_disconnected(oc_gateway *gateway)
-{
-    if (gateway == NULL) {
-        return;
-    }
-    gateway->state = OC_GATEWAY_DISCONNECTED;
-    gateway->has_event_sequence = 0;
-}
-
 oc_result oc_gateway_accept_event_sequence(oc_gateway *gateway, unsigned long sequence)
 {
     if (gateway == NULL || gateway->state != OC_GATEWAY_READY) {
@@ -138,8 +129,20 @@ oc_result oc_build_connect_request_with_auth_field(
     const oc_connect_request *request,
     const char *auth_field)
 {
+    return oc_build_connect_request_scoped(output, output_capacity, request, auth_field,
+        OC_DEVICE_SCOPES_JSON);
+}
+
+oc_result oc_build_connect_request_scoped(
+    char *output,
+    size_t output_capacity,
+    const oc_connect_request *request,
+    const char *auth_field,
+    const char *scopes_json)
+{
     oc_buffer buffer;
 
+    if (scopes_json == NULL || scopes_json[0] != '[') return OC_INVALID_ARGUMENT;
     if (request == NULL || !oc_required_text(request->request_id) ||
         !oc_required_text(request->client_version) || request->auth_token == NULL ||
         !oc_required_text(request->device_id) || !oc_required_text(request->public_key) ||
@@ -159,7 +162,9 @@ oc_result oc_build_connect_request_with_auth_field(
     }
     oc_buffer_append_text(&buffer, ",\"version\":");
     oc_buffer_append_json_string(&buffer, request->client_version);
-    oc_buffer_append_text(&buffer, ",\"platform\":\"" OC_CLIENT_PLATFORM "\",\"deviceFamily\":\"" OC_CLIENT_DEVICE_FAMILY "\",\"mode\":\"" OC_CLIENT_MODE "\"},\"caps\":[],\"role\":\"" OC_DEVICE_ROLE "\",\"scopes\":" OC_DEVICE_SCOPES_JSON ",\"auth\":{");
+    oc_buffer_append_text(&buffer, ",\"platform\":\"" OC_CLIENT_PLATFORM "\",\"deviceFamily\":\"" OC_CLIENT_DEVICE_FAMILY "\",\"mode\":\"" OC_CLIENT_MODE "\"},\"caps\":[],\"role\":\"" OC_DEVICE_ROLE "\",\"scopes\":");
+    oc_buffer_append_text(&buffer, scopes_json);
+    oc_buffer_append_text(&buffer, ",\"auth\":{");
     oc_buffer_append_json_string(&buffer, auth_field);
     oc_buffer_append_char(&buffer, ':');
     oc_buffer_append_json_string(&buffer, request->auth_token);
@@ -202,6 +207,139 @@ oc_result oc_build_chat_send_request(
     oc_buffer_append_json_string(&buffer, idempotency_key);
     oc_buffer_append_text(&buffer, "}}");
     return oc_buffer_result(&buffer);
+}
+
+oc_result oc_build_chat_send_attachment_head(
+    char *output,
+    size_t output_capacity,
+    const char *request_id,
+    const char *session_key,
+    const char *message,
+    const char *idempotency_key,
+    const char *file_name,
+    unsigned long width,
+    unsigned long height)
+{
+    oc_buffer buffer;
+
+    if (!oc_required_text(request_id) || !oc_required_text(session_key) ||
+        message == NULL || !oc_required_text(idempotency_key) ||
+        !oc_required_text(file_name) || width == 0UL || height == 0UL) {
+        return OC_INVALID_ARGUMENT;
+    }
+    oc_buffer_init(&buffer, output, output_capacity);
+    oc_buffer_append_text(&buffer, "{\"type\":\"req\",\"id\":");
+    oc_buffer_append_json_string(&buffer, request_id);
+    oc_buffer_append_text(&buffer, ",\"method\":\"chat.send\",\"params\":{\"sessionKey\":");
+    oc_buffer_append_json_string(&buffer, session_key);
+    oc_buffer_append_text(&buffer, ",\"message\":");
+    oc_buffer_append_json_string(&buffer, message);
+    oc_buffer_append_text(&buffer, ",\"idempotencyKey\":");
+    oc_buffer_append_json_string(&buffer, idempotency_key);
+    oc_buffer_append_text(&buffer,
+        ",\"attachments\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"fileName\":");
+    oc_buffer_append_json_string(&buffer, file_name);
+    oc_buffer_append_text(&buffer, ",\"width\":");
+    oc_buffer_append_ulong(&buffer, width);
+    oc_buffer_append_text(&buffer, ",\"height\":");
+    oc_buffer_append_ulong(&buffer, height);
+    oc_buffer_append_text(&buffer, ",\"content\":\"");
+    return oc_buffer_result(&buffer);
+}
+
+/* A file's type: "type/subtype" of RFC 6838 restricted-name characters. */
+static int valid_mime_type(const char *text)
+{
+    size_t length;
+    int slash;
+    if (text == NULL || text[0] == '\0') return 0;
+    slash = 0;
+    for (length = 0U; text[length] != '\0'; length++) {
+        char c;
+        c = text[length];
+        if (length >= 127U) return 0;
+        if (c == '/') {
+            if (slash || length == 0U || text[length + 1U] == '\0') return 0;
+            slash = 1;
+        } else if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                       c == '.' || c == '+' || c == '-' || c == '_')) {
+            return 0;
+        }
+    }
+    return slash;
+}
+
+/* One attachment's head: {"type":"image",...,"content":" or, for a file,
+ * {"type":"file","mimeType":...,"fileName":...,"origin":"file",
+ * "sizeBytes":N,"content":" */
+static void append_picture_head(oc_buffer *buffer, const oc_chat_send_picture *picture)
+{
+    if (picture->file) {
+        oc_buffer_append_text(buffer, "{\"type\":\"file\",\"mimeType\":");
+        oc_buffer_append_json_string(buffer, picture->mime_type);
+        oc_buffer_append_text(buffer, ",\"fileName\":");
+        oc_buffer_append_json_string(buffer, picture->file_name);
+        oc_buffer_append_text(buffer, ",\"origin\":\"file\",\"sizeBytes\":");
+        oc_buffer_append_ulong(buffer, picture->size_bytes);
+        oc_buffer_append_text(buffer, ",\"content\":\"");
+        return;
+    }
+    oc_buffer_append_text(buffer, "{\"type\":\"image\",\"mimeType\":\"image/png\",\"fileName\":");
+    oc_buffer_append_json_string(buffer, picture->file_name);
+    oc_buffer_append_text(buffer, ",\"width\":");
+    oc_buffer_append_ulong(buffer, picture->width);
+    oc_buffer_append_text(buffer, ",\"height\":");
+    oc_buffer_append_ulong(buffer, picture->height);
+    oc_buffer_append_text(buffer, ",\"content\":\"");
+}
+
+oc_result oc_build_chat_send_pictures(
+    char *output,
+    size_t output_capacity,
+    const char *request_id,
+    const char *session_key,
+    const char *message,
+    const char *idempotency_key,
+    const oc_chat_send_picture *pictures,
+    unsigned int count,
+    size_t *cuts,
+    size_t *length)
+{
+    oc_buffer buffer;
+    oc_result result;
+    unsigned int i;
+
+    if (length != NULL) *length = 0U;
+    if (!oc_required_text(request_id) || !oc_required_text(session_key) ||
+        message == NULL || !oc_required_text(idempotency_key) || pictures == NULL ||
+        cuts == NULL || length == NULL || count == 0U || count > 4U) {
+        return OC_INVALID_ARGUMENT;
+    }
+    for (i = 0U; i < count; i++)
+        if (!oc_required_text(pictures[i].file_name) ||
+            (pictures[i].file ? (!valid_mime_type(pictures[i].mime_type) || pictures[i].size_bytes == 0UL)
+                              : (pictures[i].width == 0UL || pictures[i].height == 0UL)))
+            return OC_INVALID_ARGUMENT;
+    oc_buffer_init(&buffer, output, output_capacity);
+    oc_buffer_append_text(&buffer, "{\"type\":\"req\",\"id\":");
+    oc_buffer_append_json_string(&buffer, request_id);
+    oc_buffer_append_text(&buffer, ",\"method\":\"chat.send\",\"params\":{\"sessionKey\":");
+    oc_buffer_append_json_string(&buffer, session_key);
+    oc_buffer_append_text(&buffer, ",\"message\":");
+    oc_buffer_append_json_string(&buffer, message);
+    oc_buffer_append_text(&buffer, ",\"idempotencyKey\":");
+    oc_buffer_append_json_string(&buffer, idempotency_key);
+    oc_buffer_append_text(&buffer, ",\"attachments\":[");
+    for (i = 0U; i < count; i++) {
+        /* The previous picture's content ends here. */
+        if (i != 0U) oc_buffer_append_text(&buffer, "\"},");
+        append_picture_head(&buffer, &pictures[i]);
+        cuts[i] = buffer.length;
+    }
+    oc_buffer_append_text(&buffer, "\"}]}}");
+    result = oc_buffer_result(&buffer);
+    if (result == OC_OK) *length = buffer.length;
+    return result;
 }
 
 static oc_result oc_gateway_copy_field(

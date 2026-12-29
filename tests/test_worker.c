@@ -226,8 +226,42 @@ static void test_child_priority(void)
     expect_true(oc_worker_child_priority(0L, (oc_worker_priority_policy)7) == -1L, "unknown policy acts as below");
 }
 
+/* B-W1: the shutdown wait splits its time into rounds and never ends by
+ * itself; each completed round is reported exactly once. */
+static void test_stop_clock(void)
+{
+    oc_worker_stop_clock clock;
+    unsigned long polls;
+    unsigned long reported;
+    oc_worker_stop_clock_init(&clock, 250UL);
+    reported = 0UL;
+    for (polls = 0UL; polls < 124UL; polls++) reported += (unsigned long)oc_worker_stop_clock_advance(&clock, 2UL);
+    expect_true(reported == 0UL && clock.rounds == 0UL, "stop clock: 248 ticks, no round yet");
+    expect_true(oc_worker_stop_clock_advance(&clock, 2UL) == 1, "stop clock: round at 250 ticks");
+    expect_true(clock.rounds == 1UL && clock.in_round == 0UL, "stop clock: one round, nothing carried");
+    for (polls = 0UL; polls < 1250UL; polls++) reported += (unsigned long)oc_worker_stop_clock_advance(&clock, 2UL);
+    expect_true(reported == 10UL && clock.rounds == 11UL, "stop clock: one report per round");
+    /* A long poll completes one round and carries at most one more. */
+    oc_worker_stop_clock_init(&clock, 10UL);
+    expect_true(oc_worker_stop_clock_advance(&clock, 1000UL) == 1 && clock.rounds == 1UL,
+        "stop clock: long poll, one round");
+    expect_true(clock.in_round == 9UL, "stop clock: carry clamped");
+    expect_true(oc_worker_stop_clock_advance(&clock, 1UL) == 1, "stop clock: carried round");
+    /* Edge values. */
+    oc_worker_stop_clock_init(&clock, 0UL);
+    expect_true(clock.round_ticks == 1UL, "stop clock: 0 acts as 1");
+    expect_true(oc_worker_stop_clock_advance(&clock, 1UL) == 1, "stop clock: 1-tick rounds");
+    expect_true(oc_worker_stop_clock_advance(&clock, 0UL) == 0, "stop clock: 0 ticks");
+    oc_worker_stop_clock_init(&clock, (unsigned long)-1);
+    expect_true(oc_worker_stop_clock_advance(&clock, (unsigned long)-2) == 0, "stop clock: no overflow below");
+    expect_true(oc_worker_stop_clock_advance(&clock, (unsigned long)-1) == 1, "stop clock: no overflow above");
+    expect_true(oc_worker_stop_clock_advance(NULL, 1UL) == 0, "stop clock: NULL");
+    oc_worker_stop_clock_init(NULL, 1UL);
+}
+
 int main(void)
 {
+    test_stop_clock();
     test_child_priority();
     test_request_path();
     test_start_and_lifecycle();

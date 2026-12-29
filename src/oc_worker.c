@@ -173,3 +173,27 @@ long oc_worker_child_priority(long caller_priority, oc_worker_priority_policy po
     if (priority > OC_WORKER_PRIORITY_MAX) priority = OC_WORKER_PRIORITY_MAX;
     return priority;
 }
+
+void oc_worker_stop_clock_init(oc_worker_stop_clock *clock, unsigned long round_ticks)
+{
+    if (clock == NULL) return;
+    clock->round_ticks = round_ticks == 0UL ? 1UL : round_ticks;
+    clock->in_round = 0UL;
+    clock->rounds = 0UL;
+}
+
+int oc_worker_stop_clock_advance(oc_worker_stop_clock *clock, unsigned long ticks)
+{
+    if (clock == NULL) return 0;
+    /* No overflow: in_round stays below round_ticks before the addition. */
+    if (ticks >= clock->round_ticks - clock->in_round) {
+        unsigned long rest;
+        rest = ticks - (clock->round_ticks - clock->in_round);
+        /* Carry what exceeds this round, but never more than one more. */
+        clock->in_round = rest >= clock->round_ticks ? clock->round_ticks - 1UL : rest;
+        clock->rounds++;
+        return 1;
+    }
+    clock->in_round += ticks;
+    return 0;
+}

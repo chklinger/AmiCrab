@@ -2,6 +2,7 @@
 #define OPENCLAW_OC_CHAT_AMIGA_H
 
 #include "openclaw/oc_chat.h"
+#include "openclaw/oc_chat_attach.h"
 #include "openclaw/oc_chat_config.h"
 #include "openclaw/oc_chat_jobs.h"
 #include "openclaw/oc_chat_outbox.h"
@@ -136,6 +137,9 @@ typedef struct oc_chat_amiga_turn {
     /* Set when the job ended because the Gateway could not be reached (TCP,
      * TLS handshake, HTTP Upgrade), not for credential or pairing errors. */
     int connect_failed;
+    /* The job's last Gateway request was answered ok:false (a refusal, not
+     * a timeout, lost connection, or cancellation). */
+    int request_refused;
     char run_id[96];
     /* TEST input: the edited address; the result text arrives in response. */
     char test_host[120];
@@ -145,6 +149,24 @@ typedef struct oc_chat_amiga_turn {
     /* SEND input: the message's chat and client run id (idempotencyKey). */
     char send_session_key[OC_CHAT_SESSION_CAPACITY];
     char send_run_id[OC_CHAT_ID_CAPACITY];
+    /*
+     * SEND input: the pictures sent with the message, in order
+     * (send_picture_count 0: none). The bytes stay the window's
+     * (oc_chat_attach): they are valid and unchanged from the post until
+     * the command's DONE was handled, and the worker only reads them,
+     * inside this one command.
+     */
+    struct {
+        const unsigned char *png;
+        unsigned long length;
+        unsigned long width;
+        unsigned long height;
+        char name[OC_CHAT_ATTACH_NAME_CAPACITY];
+        /* 0.9.35: a file's bytes (png is then any data) and its type. */
+        int file;
+        char mime[OC_CHAT_ATTACH_MIME_CAPACITY];
+    } send_pictures[OC_CHAT_ATTACH_PER_MESSAGE];
+    unsigned int send_picture_count;
     /* SEND result (oc_chat_send_result). */
     int send_result;
     /* ABORT input. */
@@ -199,8 +221,12 @@ typedef struct oc_chat_amiga_turn {
     unsigned long link_authentications;
     unsigned long link_drops;
     unsigned long link_requests;
+    /* Stale break signals cleared before a login (stack shutdown, 0.9.26;
+     * OC_CHAT_AMIGA_HAS_BREAKS_CLEARED). */
+    unsigned long link_breaks_cleared;
     unsigned long commands_done;
 } oc_chat_amiga_turn;
+#define OC_CHAT_AMIGA_HAS_BREAKS_CLEARED 1
 
 /*
  * vbcc's stdio keeps one unsynchronized list of open FILEs for the whole
@@ -242,7 +268,16 @@ void oc_chat_amiga_abort_command(oc_chat_amiga_turn *turn);
 void oc_chat_amiga_check_activity(oc_chat_amiga_turn *turn);
 /* Ends the worker (cancelled while its job runs) and waits until it
  * finished; its events on port are dispatched meanwhile, so a page or
- * result being handed over is still taken. */
-void oc_chat_amiga_stop(oc_amiga_worker *worker, struct MsgPort *port);
+ * result being handed over is still taken. The worker's storage must stay,
+ * so the wait does not give up: every five seconds without an end the
+ * cancel goes out again and `overdue` (may be NULL) is told (B-W1); it
+ * must not block (no file, no file lock). Returns the rounds waited, 0 when
+ * the worker ended within the first, so the caller can take back what it
+ * showed. */
+unsigned long oc_chat_amiga_stop(
+    oc_amiga_worker *worker,
+    struct MsgPort *port,
+    oc_amiga_worker_overdue_fn overdue,
+    void *overdue_user);
 
 #endif

@@ -167,6 +167,11 @@
 ; create SAFE otherwise.
 (set prefs-file (tackon target "OpenClawNode.prefs"))
 (set exec-current 0)
+; A save interrupted between its two renames left only the backup: it is
+; the user's file (Gateway address, trust mode), not a new install.
+(if (and (= (exists prefs-file) 0) (exists (cat prefs-file ".bak")))
+    (rename (cat prefs-file ".bak") prefs-file)
+)
 (if (exists prefs-file)
     ; Search returns 0 when found, 5 when not (keywords: a bare EXEC=TRUSTED
     ; argument is a ReadArgs error, RC 20).

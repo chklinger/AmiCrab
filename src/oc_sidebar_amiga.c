@@ -16,6 +16,8 @@
 #include <clib/alib_protos.h>
 
 #include "openclaw/oc_popup.h"
+#include "openclaw/oc_roster_fill.h"
+#include "openclaw/oc_roster_fill_amiga.h"
 #include "openclaw/oc_sidebar_amiga.h"
 #include "openclaw/oc_text.h"
 
@@ -31,7 +33,8 @@ static ULONG node_flags(unsigned int flags)
 }
 
 /* Draws the activity symbol with its top-left at x,y, clipped to bounds. */
-static void draw_activity_glyph(struct RastPort *rp, WORD x, WORD y, const struct Rectangle *bounds)
+static void draw_activity_glyph(struct RastPort *rp, WORD x, WORD y, const struct Rectangle *bounds,
+    int unidentified)
 {
     int row;
     for (row = 0; row < OC_SIDEBAR_GLYPH_H; row++) {
@@ -42,7 +45,9 @@ static void draw_activity_glyph(struct RastPort *rp, WORD x, WORD y, const struc
         py = (WORD)(y + row);
         if (py < bounds->MinY || py > bounds->MaxY) continue;
         column = 0;
-        while (oc_sidebar_glyph_span(row, &column, (int)x, (int)bounds->MaxX, &from, &to))
+        while (unidentified
+                ? oc_sidebar_glyph_span_unidentified(row, &column, (int)x, (int)bounds->MaxX, &from, &to)
+                : oc_sidebar_glyph_span(row, &column, (int)x, (int)bounds->MaxX, &from, &to))
             RectFill(rp, (WORD)from, py, (WORD)to, py);
     }
 }
@@ -114,7 +119,8 @@ static ULONG render_hook(struct Hook *hook, struct Node *node, struct LBDrawMsg 
     oc_sidebar_place_row(&box, running, &place);
     if (running) {
         SetAPen(rp, (ULONG)pens[message->lbdm_State == LBR_SELECTED ? FILLTEXTPEN : TEXTPEN]);
-        draw_activity_glyph(rp, (WORD)place.glyph_x, (WORD)place.glyph_y, &message->lbdm_Bounds);
+        draw_activity_glyph(rp, (WORD)place.glyph_x, (WORD)place.glyph_y, &message->lbdm_Bounds,
+            sidebar->running[data - 1UL] == (unsigned char)OC_CHAT_ACTIVITY_UNIDENTIFIED);
     }
     SetAPen(rp, (ULONG)pens[message->lbdm_State == LBR_SELECTED ? FILLTEXTPEN : TEXTPEN]);
     /* The row was made for a smaller font than the one the listbrowser
@@ -135,6 +141,10 @@ static ULONG render_hook(struct Hook *hook, struct Node *node, struct LBDrawMsg 
     return LBCB_OK;
 }
 
+/* #123: AmiCrab has one chat window (one sidebar) per process; static, so
+ * no start-up exit path can leak it. */
+static oc_roster_fill window_fill;
+
 void oc_sidebar_amiga_init(oc_sidebar_amiga *sidebar)
 {
     oc_sidebar_lists_init(&sidebar->lists);
@@ -151,6 +161,8 @@ void oc_sidebar_amiga_init(oc_sidebar_amiga *sidebar)
     sidebar->hook_height = 0U;
     sidebar->font_height = 0U;
     sidebar->height_stale = 0;
+    sidebar->fill = &window_fill;
+    oc_roster_fill_reset(sidebar->fill, "", 1U);
 }
 
 struct List *oc_sidebar_amiga_labels(oc_sidebar_amiga *sidebar)
@@ -169,6 +181,48 @@ void oc_sidebar_amiga_dispose(oc_sidebar_amiga *sidebar)
     NewList(&sidebar->nodes);
     if (sidebar->lists.archive != NULL) FreeVec(sidebar->lists.archive);
     sidebar->lists.archive = NULL;
+}
+
+/* --- #123: automatic pages of the active list ------------------------------ */
+
+static void fill_save(oc_sidebar_amiga *sidebar)
+{
+    const char *gateway;
+    unsigned int pages;
+    if (oc_roster_fill_take_save(sidebar->fill, &gateway, &pages))
+        (void)oc_roster_fill_amiga_put(gateway, pages);
+}
+
+void oc_sidebar_amiga_fill_reset(oc_sidebar_amiga *sidebar, const char *gateway)
+{
+    if (sidebar->fill == NULL) return;
+    oc_roster_fill_reset(sidebar->fill, gateway, oc_roster_fill_amiga_get(gateway));
+}
+
+int oc_sidebar_amiga_fill_page(oc_sidebar_amiga *sidebar, int later_page)
+{
+    int want;
+    if (sidebar->fill == NULL) return 0;
+    want = oc_roster_fill_page(sidebar->fill, &sidebar->lists.active, later_page);
+    fill_save(sidebar);
+    return want;
+}
+
+void oc_sidebar_amiga_fill_posted(oc_sidebar_amiga *sidebar, int automatic)
+{
+    oc_roster_fill_posted(sidebar->fill, automatic);
+}
+
+void oc_sidebar_amiga_fill_failed(oc_sidebar_amiga *sidebar)
+{
+    oc_roster_fill_failed(sidebar->fill);
+}
+
+void oc_sidebar_amiga_fill_opened(oc_sidebar_amiga *sidebar, const char *key)
+{
+    if (sidebar->fill == NULL) return;
+    oc_roster_fill_opened(sidebar->fill, &sidebar->lists.active, key);
+    fill_save(sidebar);
 }
 
 int oc_sidebar_amiga_open_archive(oc_sidebar_amiga *sidebar)
@@ -237,9 +291,14 @@ static void snapshot_expansion(oc_sidebar_amiga *sidebar)
         row = (unsigned int)data - 1U;
         if (!sidebar->tree.rows[row].has_children) continue;
         shown = (flags & LBFLG_SHOWCHILDREN) != 0UL;
-        if (shown != (sidebar->expanded[row] != 0U))
-            oc_sidebar_mode_remember(&sidebar->modes, oc_sidebar_row_mode_id(&sidebar->tree,
-                &sidebar->lists.active, row, id, sizeof(id)), shown);
+        if (shown != (sidebar->expanded[row] != 0U)) {
+            const char *mode_id;
+            /* The row's own session, wherever a merge moved it (#30); a
+             * session that left the roster keeps no choice. */
+            mode_id = oc_sidebar_row_mode_id_kept(&sidebar->tree, &sidebar->lists.active, row,
+                &sidebar->row_id[row], id, sizeof(id));
+            if (mode_id != NULL) oc_sidebar_mode_remember(&sidebar->modes, mode_id, shown);
+        }
     }
 }
 
@@ -287,14 +346,16 @@ void oc_sidebar_amiga_rebuild(oc_sidebar_amiga *sidebar, struct Window *window,
         expanded = view->view == OC_SIDEBAR_ACTIVE &&
             oc_sidebar_row_expanded(&sidebar->modes, &sidebar->tree, roster, row);
         sidebar->expanded[row] = (unsigned char)expanded;
+        oc_sidebar_row_id_of(&sidebar->tree, roster, row, &sidebar->row_id[row]);
         /* Unread markers follow the session key, whichever row and view
          * shows it; archiving never clears one. */
         sidebar->bold[row] = (unsigned char)(item->kind == OC_SESSION_ROW_SESSION &&
             oc_chat_unread_is(view->unread, roster->entries[item->entry].key));
         /* The activity symbol follows the session key too (any row, view). */
-        sidebar->running[row] = (unsigned char)(item->kind == OC_SESSION_ROW_SESSION &&
-            oc_chat_activity_running(view->activity, view->outbox,
-                roster->entries[item->entry].key));
+        /* #116: 2 (UNIDENTIFIED) draws the outline symbol. */
+        sidebar->running[row] = (unsigned char)(item->kind == OC_SESSION_ROW_SESSION
+            ? oc_chat_activity_state(view->activity, view->outbox, roster->entries[item->entry].key)
+            : OC_CHAT_ACTIVITY_NONE);
         /* Fixed headers are read-only; a category header is selectable like
          * its macOS chevron row, and a click on it returns the selection to
          * the current session. listbrowser.gadget draws a disclosure image
@@ -339,6 +400,16 @@ void oc_sidebar_amiga_rebuild(oc_sidebar_amiga *sidebar, struct Window *window,
         node = AllocListBrowserNode(1UL,
             LBNA_Generation, 1UL,
             LBNA_UserData, (ULONG)OC_SIDEBAR_MORE_ROW,
+            LBNA_Column, 0UL,
+            LBNCA_Text, (ULONG)sidebar->more_text,
+            TAG_DONE);
+        if (node != NULL) AddTail(&sidebar->nodes, node);
+    } else if (oc_sidebar_full_text(roster, sidebar->more_text, sizeof(sidebar->more_text))) {
+        /* #123: nothing more fits; say so instead of hiding older chats. */
+        node = AllocListBrowserNode(1UL,
+            LBNA_Generation, 1UL,
+            LBNA_Flags, (ULONG)LBFLG_READONLY,
+            LBNA_UserData, (ULONG)OC_SIDEBAR_EMPTY_ROW,
             LBNA_Column, 0UL,
             LBNCA_Text, (ULONG)sidebar->more_text,
             TAG_DONE);
@@ -413,7 +484,7 @@ unsigned int oc_sidebar_amiga_sync_running(oc_sidebar_amiga *sidebar, struct Win
             row = (unsigned int)(data - 1UL);
             item = &sidebar->tree.rows[row];
             if (item->kind != OC_SESSION_ROW_SESSION) continue;
-            want = (unsigned char)oc_chat_activity_running(activity, outbox,
+            want = (unsigned char)oc_chat_activity_state(activity, outbox,
                 roster->entries[item->entry].key);
             if (want) running++;
             if (want == sidebar->running[row]) continue;
@@ -487,11 +558,6 @@ int oc_sidebar_amiga_row_of(const oc_sidebar_amiga *sidebar, ULONG data)
     return (int)(data - 1UL);
 }
 
-const oc_session_row *oc_sidebar_amiga_row(const oc_sidebar_amiga *sidebar, unsigned int row)
-{
-    return row < sidebar->tree.row_count ? &sidebar->tree.rows[row] : NULL;
-}
-
 const char *oc_sidebar_amiga_row_title(const oc_sidebar_amiga *sidebar, unsigned int row)
 {
     return row < sidebar->tree.row_count ? sidebar->text[row] : "";
@@ -551,18 +617,77 @@ int oc_sidebar_amiga_target(oc_sidebar_amiga *sidebar, WORD x, WORD y, char *key
     return 1;
 }
 
-int oc_sidebar_amiga_confirm(struct Window *window, const char *body, const char *buttons)
+int oc_sidebar_amiga_ask_open(oc_sidebar_amiga_ask *ask, struct Window *parent,
+    const char *body, const char *buttons)
 {
-    struct EasyStruct easy;
-    ULONG arguments[1];
-    easy.es_StructSize = (ULONG)sizeof(easy);
-    easy.es_Flags = 0UL;
-    easy.es_Title = (UBYTE *)"OpenClaw";
+    struct Window *window;
+    if (ask->window != NULL || parent == NULL) return 0;
+    copy_bounded(ask->body, sizeof(ask->body), body);
+    copy_bounded(ask->buttons, sizeof(ask->buttons), buttons);
+    ask->easy.es_StructSize = (ULONG)sizeof(ask->easy);
+    ask->easy.es_Flags = 0UL;
+    ask->easy.es_Title = (UBYTE *)"OpenClaw";
     /* The chat title is an argument, never part of the format. */
-    easy.es_TextFormat = (UBYTE *)"%s";
-    easy.es_GadgetFormat = (UBYTE *)buttons;
-    arguments[0] = (ULONG)body;
-    return EasyRequestArgs(window, &easy, NULL, (APTR)arguments) == 1L;
+    ask->easy.es_TextFormat = (UBYTE *)"%s";
+    ask->easy.es_GadgetFormat = (UBYTE *)ask->buttons;
+    ask->arguments[0] = (ULONG)ask->body;
+    window = BuildEasyRequestArgs(parent, &ask->easy, 0UL, (APTR)ask->arguments);
+    /* 0: not opened; 1: Intuition fell back to an alert that was already
+     * answered. Neither is a window to wait for, free or trust: declined. */
+    if ((ULONG)window <= 1UL) return 0;
+    ask->window = window;
+    return 1;
+}
+
+int oc_sidebar_amiga_ask_is_open(const oc_sidebar_amiga_ask *ask)
+{
+    return ask->window != NULL;
+}
+
+ULONG oc_sidebar_amiga_ask_sigmask(const oc_sidebar_amiga_ask *ask)
+{
+    if (ask->window == NULL || ask->window->UserPort == NULL) return 0UL;
+    return 1UL << ask->window->UserPort->mp_SigBit;
+}
+
+/* FreeSysRequest, then the window's signal bit is cleared if it is still
+ * pending: nothing on this task allocates in between, and the freed bit
+ * must not wake the event loop (or a later owner of the bit) for it. */
+static void ask_free(oc_sidebar_amiga_ask *ask)
+{
+    ULONG mask;
+    mask = oc_sidebar_amiga_ask_sigmask(ask);
+    FreeSysRequest(ask->window);
+    ask->window = NULL;
+    if (mask != 0UL) (void)SetSignal(0UL, mask);
+}
+
+int oc_sidebar_amiga_ask_take(oc_sidebar_amiga_ask *ask)
+{
+    int answer;
+    if (ask->window == NULL) return -1;
+    for (;;) {
+        answer = oc_sa_confirm_answer((long)SysReqHandler(ask->window, NULL, FALSE));
+        if (answer >= 0) break;
+        /* Every queued message is read before waiting again: the signal
+         * that woke us may stand for several. */
+        if (IsListEmpty(&ask->window->UserPort->mp_MsgList)) return -1;
+    }
+    ask_free(ask);
+    return answer;
+}
+
+void oc_sidebar_amiga_ask_front(oc_sidebar_amiga_ask *ask)
+{
+    if (ask->window == NULL) return;
+    WindowToFront(ask->window);
+    ActivateWindow(ask->window);
+}
+
+void oc_sidebar_amiga_ask_close(oc_sidebar_amiga_ask *ask)
+{
+    if (ask->window == NULL) return;
+    ask_free(ask);
 }
 
 int oc_sidebar_amiga_hit(oc_sidebar_amiga *sidebar, WORD x, WORD y)
@@ -667,7 +792,8 @@ void oc_sidebar_amiga_write_running(oc_sidebar_amiga *sidebar, FILE *marker)
         const oc_session_row *item;
         item = &sidebar->tree.rows[i];
         if (item->kind == OC_SESSION_ROW_SESSION && sidebar->running[i])
-            fprintf(marker, "row %u %s%s\n", i, roster->entries[item->entry].key,
-                sidebar->bold[i] ? " bold" : "");
+            fprintf(marker, "row %u %s%s%s\n", i, roster->entries[item->entry].key,
+                sidebar->bold[i] ? " bold" : "",
+                sidebar->running[i] == (unsigned char)OC_CHAT_ACTIVITY_UNIDENTIFIED ? " unidentified" : "");
     }
 }

@@ -9,6 +9,8 @@
 
 #include "openclaw/oc_chat.h"
 #include "openclaw/oc_chat_activity.h"
+#include "openclaw/oc_chat_events.h"
+#include "openclaw/oc_config_amiga.h"
 #include "openclaw/oc_chat_amiga.h"
 #include "openclaw/oc_chat_link.h"
 #include "openclaw/oc_connect_auth.h"
@@ -18,8 +20,11 @@
 #include "openclaw/oc_history.h"
 #include "openclaw/oc_identity.h"
 #include "openclaw/oc_keystore.h"
+#include "openclaw/oc_pairing.h"
 #include "openclaw/oc_random.h"
 #include "openclaw/oc_text.h"
+#include "openclaw/oc_token_file.h"
+#include "openclaw/oc_token_store_amiga.h"
 #include "openclaw/oc_version.h"
 #include "openclaw/oc_ws_amiga.h"
 
@@ -82,8 +87,17 @@ typedef struct chat_runtime {
     char json[CHAT_JSON_CAPACITY];
     char connect_request[4096];
     oc_json_token gateway_tokens[CHAT_GATEWAY_TOKEN_CAPACITY];
-    oc_chat_event event;
-    oc_chat_progress_event progress;
+    /* The frame read last, classified once for every reader (review
+     * A-06): frame_serial counts reads, frame_read is the read the
+     * readings belong to, frame_stream 1 for a chat or agent frame. The
+     * readings are values, so a later decode reusing gateway_tokens on the
+     * same frame does not disturb them. Other frames decode into
+     * frame.event/frame.progress as before. */
+    oc_chat_stream_frame frame;
+    unsigned long frame_serial;
+    unsigned long frame_read;
+    char frame_key[OC_CHAT_SESSION_CAPACITY];
+    int frame_stream;
     oc_amiga_ws ws;
     oc_chat_amiga_config config;
     oc_chat_amiga_job job;
@@ -94,12 +108,14 @@ typedef struct chat_runtime {
     const oc_random_source *source;
     oc_credential credential;
     char bootstrap[OC_CREDSTORE_TOKEN_CAPACITY];
+    /* Active: credential holds a pending token's pairing, in memory only,
+     * written (oc_pairing_finish) once the Gateway accepted it (#4/#5). */
+    oc_pairing pairing;
     oc_chat_link link;
     /* Runs this worker wrote, routed by session key + run id (any chat). */
     oc_chat_run_table runs;
     /* Other clients' runs: report rate limit and the decoded signal. */
     oc_chat_activity_gate activity_gate;
-    oc_chat_run_signal run_signal;
     /* SEND command input: the message's chat and client run id. */
     char send_key[OC_CHAT_SESSION_CAPACITY];
     char send_run[OC_CHAT_ID_CAPACITY];
@@ -253,12 +269,82 @@ static void wait_ticks(oc_amiga_worker_context *context, unsigned long ticks)
     for (waited = 0UL; waited < ticks && !cancelled(context); waited += 10UL) Delay(10UL);
 }
 
+/* Every read of the socket: the frame it leaves is new to the readers. */
+static oc_amiga_ws_status read_frame(chat_runtime *runtime, unsigned int timeout_ms,
+    oc_socket_cancel_fn cancel, void *context)
+{
+    oc_amiga_ws_status status;
+    status = oc_amiga_ws_next(&runtime->ws, timeout_ms, cancel, context);
+    runtime->frame_serial++;
+    return status;
+}
+
+/*
+ * 1 when the frame read last is a chat or agent event; runtime->frame then
+ * holds its readings from one head scan and one parse in the large token
+ * workspace (oc_chat_classify_stream_frame), made at the first reader and
+ * shared by the others (review A-06). Chat frames need the large
+ * workspace: a run's final with a large message must still end the run
+ * (review A-05).
+ */
+static int stream_frame(chat_runtime *runtime)
+{
+    oc_amiga_ws *ws;
+    ws = &runtime->ws;
+    if (runtime->frame_read == runtime->frame_serial &&
+            strcmp(runtime->frame_key, runtime->config.session_key) == 0)
+        return runtime->frame_stream;
+    runtime->frame_read = runtime->frame_serial;
+    copy_text(runtime->frame_key, sizeof(runtime->frame_key), runtime->config.session_key);
+    runtime->frame_stream = ws->reader.message_opcode == OC_WS_OPCODE_TEXT &&
+        oc_chat_classify_stream_frame((const char *)ws->reader.message,
+            ws->reader.message_length, runtime->config.session_key, runtime->gateway_tokens,
+            CHAT_GATEWAY_TOKEN_CAPACITY, &runtime->frame) == OC_OK;
+    return runtime->frame_stream;
+}
+
+/*
+ * Decodes the current frame into runtime->frame.event when it is a chat
+ * event of any session. A frame of another layout keeps the small decoder.
+ */
+static int decode_any_chat_event(chat_runtime *runtime)
+{
+    if (stream_frame(runtime))
+        return runtime->frame.chat_frame && runtime->frame.chat_result == OC_OK;
+    return oc_chat_decode_event_any((const char *)runtime->ws.reader.message,
+        runtime->ws.reader.message_length, &runtime->frame.event) == OC_OK;
+}
+
+/* The same for an agent item into runtime->frame.progress. */
+static int decode_any_progress(chat_runtime *runtime)
+{
+    if (stream_frame(runtime))
+        return !runtime->frame.chat_frame && runtime->frame.progress_result == OC_OK;
+    return oc_chat_decode_progress_event_any((const char *)runtime->ws.reader.message,
+        runtime->ws.reader.message_length, &runtime->frame.progress) == OC_OK;
+}
+
+/* oc_chat_decode_session_signal of the current frame for the open chat. */
+static oc_result session_signal(chat_runtime *runtime, oc_chat_signal *signal)
+{
+    if (stream_frame(runtime)) {
+        *signal = runtime->frame.session;
+        return runtime->frame.session_result;
+    }
+    return oc_chat_decode_session_signal((const char *)runtime->ws.reader.message,
+        runtime->ws.reader.message_length, runtime->config.session_key, runtime->gateway_tokens,
+        CHAT_GATEWAY_TOKEN_CAPACITY, signal);
+}
+
 /* Keeps the connection's event numbering current for gap detection. */
 static void track_sequence(chat_runtime *runtime)
 {
     oc_chat_signal signal;
     unsigned long sequence;
-    if (!oc_chat_event_sequence((const char *)runtime->ws.reader.message,
+    if (stream_frame(runtime)) {
+        if (!runtime->frame.has_sequence) return;
+        sequence = runtime->frame.sequence;
+    } else if (!oc_chat_event_sequence((const char *)runtime->ws.reader.message,
             runtime->ws.reader.message_length, &sequence)) return;
     memset(&signal, 0, sizeof(signal));
     signal.kind = OC_CHAT_SIGNAL_NONE;
@@ -395,9 +481,9 @@ static int route_run_frame(chat_runtime *runtime)
         }
     }
     if (!payload_contains(ws->reader.message, length, "\"runId\"")) return 0;
-    if (oc_chat_decode_event_any(json, length, &runtime->event) == OC_OK) {
+    if (decode_any_chat_event(runtime)) {
         oc_chat_event *event;
-        event = &runtime->event;
+        event = &runtime->frame.event;
         slot = oc_chat_run_table_find(runs, event->session_key, event->run_id);
         if (slot < 0) return 0;
         visible = oc_chat_session_keys_match(event->session_key, runtime->config.session_key);
@@ -443,9 +529,9 @@ static int route_run_frame(chat_runtime *runtime)
         }
         return 1;
     }
-    if (oc_chat_decode_progress_event_any(json, length, &runtime->progress) == OC_OK) {
+    if (decode_any_progress(runtime)) {
         oc_chat_progress_event *progress;
-        progress = &runtime->progress;
+        progress = &runtime->frame.progress;
         slot = oc_chat_run_table_find(runs, progress->session_key, progress->run_id);
         if (slot < 0) return 0;
         if (oc_chat_session_keys_match(progress->session_key, runtime->config.session_key))
@@ -475,9 +561,8 @@ static void observe_reply(chat_runtime *runtime)
     if (!runtime->session || ws->reader.message_opcode != OC_WS_OPCODE_TEXT ||
         !payload_contains(ws->reader.message, ws->reader.message_length, "\"state\":\"final\""))
         return;
-    event = &runtime->event;
-    if (oc_chat_decode_event_any((const char *)ws->reader.message, ws->reader.message_length,
-            event) != OC_OK || !oc_chat_event_is_reply(event))
+    event = &runtime->frame.event;
+    if (!decode_any_chat_event(runtime) || !oc_chat_event_is_reply(event))
         return;
     turn->unread_seq++;
     copy_text(turn->unread_key, sizeof(turn->unread_key), event->session_key);
@@ -488,9 +573,6 @@ static void observe_reply(chat_runtime *runtime)
         Delay(25UL);
     }
 }
-
-#define ACTIVITY_CHAT_PREFIX "{\"type\":\"event\",\"event\":\"chat\""
-#define ACTIVITY_AGENT_PREFIX "{\"type\":\"event\",\"event\":\"agent\""
 
 /* Reports one activity mailbox entry (detail = oc_chat_run_signal_kind, 0 =
  * every foreign fact is unknown). Ends and resets must arrive. */
@@ -518,24 +600,15 @@ static void observe_activity(chat_runtime *runtime)
 {
     oc_amiga_ws *ws;
     oc_chat_amiga_turn *turn;
-    oc_chat_run_signal *signal;
-    const char *json;
-    size_t length;
+    const oc_chat_run_signal *signal;
     int slot;
     ws = &runtime->ws;
     turn = runtime->turn;
     if (!runtime->session || ws->reader.message_opcode != OC_WS_OPCODE_TEXT) return;
-    json = (const char *)ws->reader.message;
-    length = ws->reader.message_length;
-    if (!((length > sizeof(ACTIVITY_CHAT_PREFIX) - 1U &&
-            memcmp(json, ACTIVITY_CHAT_PREFIX, sizeof(ACTIVITY_CHAT_PREFIX) - 1U) == 0) ||
-          (length > sizeof(ACTIVITY_AGENT_PREFIX) - 1U &&
-            memcmp(json, ACTIVITY_AGENT_PREFIX, sizeof(ACTIVITY_AGENT_PREFIX) - 1U) == 0)))
-        return;
-    signal = &runtime->run_signal;
-    if (oc_chat_decode_run_signal(json, length, runtime->gateway_tokens,
-            CHAT_GATEWAY_TOKEN_CAPACITY, signal) != OC_OK ||
-        signal->kind == OC_CHAT_RUN_SIGNAL_NONE)
+    /* Only chat and agent frames carry run activity. */
+    if (!stream_frame(runtime)) return;
+    signal = &runtime->frame.run;
+    if (runtime->frame.run_result != OC_OK || signal->kind == OC_CHAT_RUN_SIGNAL_NONE)
         return;
     slot = oc_chat_run_table_find(&runtime->runs, signal->session_key, signal->run_id);
     if (slot >= 0) {
@@ -545,7 +618,7 @@ static void observe_activity(chat_runtime *runtime)
          * with a long tool before any text is not taken for silent (outbox
          * reply timeout) and keeps its symbol. */
         if (signal->kind == OC_CHAT_RUN_SIGNAL_ACTIVE && !signal->chat_event &&
-            oc_chat_decode_progress_event_any(json, length, &runtime->progress) != OC_OK &&
+            !decode_any_progress(runtime) &&
             oc_chat_run_table_activity_due(&runtime->runs, slot, now_seconds()))
             report_run(runtime, signal->session_key, signal->run_id, OC_CHAT_RUN_EVENT_ACTIVITY, "");
         return;
@@ -569,9 +642,7 @@ static void note_foreign_event(oc_chat_amiga_turn *turn, chat_runtime *runtime)
     oc_chat_signal signal;
     oc_result decoded;
     (void)route_run_frame(runtime);
-    decoded = oc_chat_decode_session_signal((const char *)runtime->ws.reader.message,
-        runtime->ws.reader.message_length, runtime->config.session_key, runtime->gateway_tokens,
-        CHAT_GATEWAY_TOKEN_CAPACITY, &signal);
+    decoded = session_signal(runtime, &signal);
     if (decoded == OC_OK || decoded == OC_BUFFER_TOO_SMALL)
         (void)oc_history_live_feed(&runtime->live, decoded, &signal);
     if (decoded == OC_BUFFER_TOO_SMALL ||
@@ -580,21 +651,18 @@ static void note_foreign_event(oc_chat_amiga_turn *turn, chat_runtime *runtime)
         turn->tail_dirty = 1;
 }
 
-static int read_bootstrap_token(const char *path, char *output, size_t capacity)
+/*
+ * The pending bootstrap token typed for this connection (oc_token_store.h):
+ * an entry bound to its binding (address, port, transport and pin), or
+ * with allow_legacy the unbound token of an older file or of the
+ * installer, which only a first pairing takes. A token bound to another
+ * binding is never read (#5); without a binding (TLS without a valid pin)
+ * none is.
+ */
+static int chat_binding(const chat_runtime *runtime, char *binding, size_t capacity)
 {
-    FILE *file;
-    size_t length;
-    file = fopen(path, "rb");
-    if (file == NULL) return 0;
-    if (fgets(output, (int)capacity, file) == NULL) {
-        fclose(file);
-        return 0;
-    }
-    if (fclose(file) != 0) return 0;
-    length = strlen(output);
-    while (length > 0U && (output[length - 1U] == '\n' || output[length - 1U] == '\r'))
-        output[--length] = '\0';
-    return length != 0U;
+    return oc_token_binding_of(runtime->config.host, runtime->config.port,
+        runtime->config.secure, runtime->config.tls_fingerprint, binding, capacity);
 }
 
 static void make_run_id(char *output, size_t capacity)
@@ -624,6 +692,74 @@ static int send_text(chat_runtime *runtime, oc_amiga_worker_context *context, co
 static int take_id(chat_runtime *runtime, char *output, size_t capacity)
 {
     return oc_chat_link_take_id(&runtime->link, output, capacity);
+}
+
+static size_t read_attachment(void *user, unsigned char *output, size_t length)
+{
+    return oc_chat_attach_stream_read((oc_chat_attach_stream *)user, output, length);
+}
+
+/*
+ * Builds and writes the chat.send of the SEND command: the plain request,
+ * or with turn->send_pictures the request that carries them (screenshots
+ * and files) in order,
+ * streamed from the window's bytes (runtime->json holds only the text
+ * around them). built is set once the request exists; from then on a
+ * failure may have left bytes on the wire. Abortable like every command's
+ * frame.
+ */
+static int write_chat_send(oc_chat_amiga_turn *turn, chat_runtime *runtime,
+    oc_amiga_worker_context *context, const char *send_id, int *built)
+{
+    oc_chat_attach_stream stream;
+    oc_chat_send_picture pictures[OC_CHAT_ATTACH_PER_MESSAGE];
+    const unsigned char *data[OC_CHAT_ATTACH_PER_MESSAGE];
+    size_t lengths[OC_CHAT_ATTACH_PER_MESSAGE];
+    size_t cuts[OC_CHAT_ATTACH_PER_MESSAGE];
+    size_t text_length;
+    unsigned int count;
+    unsigned int i;
+    int sent;
+    *built = 0;
+    count = turn->send_picture_count;
+    if (count == 0U) {
+        if (oc_build_chat_send_request(runtime->json, sizeof(runtime->json), send_id,
+                runtime->send_key, turn->message, runtime->send_run) != OC_OK)
+            return 0;
+        *built = 1;
+        return send_text(runtime, context, runtime->json);
+    }
+    if (count > OC_CHAT_ATTACH_PER_MESSAGE) return 0;
+    for (i = 0U; i < count; i++) {
+        /* A screenshot is a PNG of at most 2 MiB, a file 1 byte to 4 MiB. */
+        if (turn->send_pictures[i].file
+                ? (turn->send_pictures[i].png == NULL || turn->send_pictures[i].length == 0UL ||
+                      turn->send_pictures[i].length > OC_CHAT_ATTACH_FILE_BYTES_MAX)
+                : (!oc_chat_attach_is_png(turn->send_pictures[i].png,
+                       (size_t)turn->send_pictures[i].length) ||
+                      turn->send_pictures[i].length > OC_CHAT_ATTACH_BYTES_MAX))
+            return 0;
+        memset(&pictures[i], 0, sizeof(pictures[i]));
+        pictures[i].file_name = turn->send_pictures[i].name;
+        pictures[i].width = turn->send_pictures[i].width;
+        pictures[i].height = turn->send_pictures[i].height;
+        pictures[i].file = turn->send_pictures[i].file;
+        pictures[i].mime_type = turn->send_pictures[i].mime;
+        pictures[i].size_bytes = turn->send_pictures[i].length;
+        data[i] = turn->send_pictures[i].png;
+        lengths[i] = (size_t)turn->send_pictures[i].length;
+    }
+    if (oc_build_chat_send_pictures(runtime->json, sizeof(runtime->json), send_id,
+            runtime->send_key, turn->message, runtime->send_run, pictures, count, cuts,
+            &text_length) != OC_OK ||
+        !oc_chat_attach_stream_init_many(&stream, runtime->json, text_length, cuts, data,
+            lengths, count))
+        return 0;
+    *built = 1;
+    sent = oc_amiga_ws_send_stream(&runtime->ws, OC_WS_OPCODE_TEXT,
+        oc_chat_attach_stream_total(&stream), read_attachment, &stream, cancelled, context);
+    if (!sent) oc_chat_link_mark_broken(&runtime->link);
+    return sent;
 }
 
 /*
@@ -667,7 +803,7 @@ static oc_amiga_ws_status next_text_until(
     for (;;) {
         /* Check even when unrelated messages keep the socket busy. */
         if (deadline != 0UL && now_seconds() >= deadline) return OC_AMIGA_WS_IDLE;
-        status = oc_amiga_ws_next(ws, 500U, cancelled, context);
+        status = read_frame(runtime, 500U, cancelled, context);
         if (status != OC_AMIGA_WS_IDLE && status != OC_AMIGA_WS_FAILED) {
             quiet_since = now_seconds();
             probing = 0;
@@ -714,50 +850,107 @@ static oc_amiga_ws_status next_text_until(
     }
 }
 
-/*
- * Loads (and if needed creates or rebinds) the chat credential into
- * runtime->credential. Called before every connection, so a bootstrap token
- * promoted on an earlier connection is used as the device token.
- */
+/* The transport (and pin) this connection uses, as records keep it. */
+static int chat_transport(const chat_runtime *runtime, char *transport, size_t capacity)
+{
+    return oc_token_transport_of(runtime->config.secure, runtime->config.tls_fingerprint,
+        transport, capacity);
+}
+
+/* The error a choice that gives nothing to log in with stands for. */
+static void pairing_error(oc_chat_amiga_turn *turn, oc_pairing_result chosen,
+    oc_credstore_result loaded)
+{
+    switch (chosen) {
+    case OC_PAIRING_NO_TOKEN:
+        if (loaded == OC_CREDSTORE_NOT_FOUND) set_error_id(turn, MSG_ERR_NO_CREDENTIALS);
+        else if (loaded == OC_CREDSTORE_GATEWAY_MISMATCH) set_error_id(turn, MSG_ERR_PAIRED_OTHER);
+        else set_error_id(turn, MSG_ERR_PAIRED_TRANSPORT);
+        break;
+    case OC_PAIRING_TOKEN_INVALID:
+        /* A token was there but cannot be one: saying "none" or "another
+         * Gateway" would send the user looking in the wrong place. */
+        set_error_id(turn, MSG_ERR_TOKEN_INVALID);
+        break;
+    case OC_PAIRING_BUSY:
+        set_error_id(turn, MSG_ERR_TOKEN_BUSY);
+        break;
+    default:
+        set_error_id(turn, MSG_ERR_BAD_CREDENTIALS);
+        break;
+    }
+}
+
+/* runtime->credential from a choice (oc_pairing.h): the record, or a
+ * pending token in memory only (runtime->pairing.active). 1 when there is
+ * something to log in with. Called with the file lock held. */
+static int take_choice(oc_chat_amiga_turn *turn, chat_runtime *runtime,
+    oc_pairing_result chosen)
+{
+    if (chosen == OC_PAIRING_RECORD || chosen == OC_PAIRING_PENDING) return 1;
+    oc_credential_wipe(&runtime->credential);
+    oc_pairing_wipe(&runtime->pairing);
+    pairing_error(turn, chosen, runtime->pairing.loaded);
+    return 0;
+}
+
 static int load_credentials(oc_chat_amiga_turn *turn, chat_runtime *runtime)
 {
-    oc_credstore_result loaded;
+    char transport[OC_CREDSTORE_TRANSPORT_CAPACITY];
+    char binding[OC_TOKEN_BINDING_CAPACITY];
+    oc_token_store_ops ops;
+    oc_pairing_result chosen;
     int ok;
-    ok = 1;
+    oc_pairing_wipe(&runtime->pairing);
     memset(&runtime->credential, 0, sizeof(runtime->credential));
-    oc_chat_amiga_files_obtain();
-    loaded = oc_credstore_load(runtime->config.credential_path, runtime->config.gateway_id,
-        &runtime->credential);
-    if (loaded == OC_CREDSTORE_GATEWAY_MISMATCH) {
-        /* The profile's address or port changed since pairing. With the
-         * user's bootstrap token at hand, pair again for the new address
-         * (the old record stays as .old); never present the old token. */
-        if (read_bootstrap_token(runtime->config.token_path, runtime->bootstrap,
-                sizeof(runtime->bootstrap)) &&
-            oc_credstore_rebind_bootstrap(runtime->config.credential_path,
-                runtime->config.gateway_id, runtime->bootstrap) == OC_CREDSTORE_OK)
-            loaded = oc_credstore_load(runtime->config.credential_path,
-                runtime->config.gateway_id, &runtime->credential);
-        if (loaded != OC_CREDSTORE_OK) {
-            set_error_id(turn, MSG_ERR_PAIRED_OTHER);
-            ok = 0;
-        }
-    } else if (loaded == OC_CREDSTORE_NOT_FOUND) {
-        if (!read_bootstrap_token(runtime->config.token_path, runtime->bootstrap,
-                sizeof(runtime->bootstrap)) ||
-            oc_credential_set(&runtime->credential, runtime->config.gateway_id, runtime->bootstrap,
-                OC_CREDSTORE_TOKEN_BOOTSTRAP) != OC_CREDSTORE_OK ||
-            oc_credstore_save(runtime->config.credential_path, &runtime->credential) != OC_CREDSTORE_OK) {
-            set_error_id(turn, MSG_ERR_NO_CREDENTIALS);
-            ok = 0;
-        }
-    } else if (loaded != OC_CREDSTORE_OK) {
+    /* TLS without a valid pin never connects either; no credential. */
+    if (!chat_transport(runtime, transport, sizeof(transport))) {
         set_error_id(turn, MSG_ERR_BAD_CREDENTIALS);
-        ok = 0;
+        return 0;
     }
+    if (!chat_binding(runtime, binding, sizeof(binding))) {
+        /* No token can be bound to this address: the record only. */
+        oc_chat_amiga_files_obtain();
+        runtime->pairing.loaded = oc_credstore_load_for(runtime->config.credential_path,
+            runtime->config.gateway_id, transport, &runtime->credential);
+        ok = take_choice(turn, runtime, runtime->pairing.loaded == OC_CREDSTORE_OK
+            ? OC_PAIRING_RECORD
+            : oc_credstore_pairing_for(runtime->pairing.loaded) == OC_CREDSTORE_REFUSE
+                ? OC_PAIRING_DAMAGED : OC_PAIRING_NO_TOKEN);
+        oc_chat_amiga_files_release();
+        wipe(transport, sizeof(transport));
+        return ok;
+    }
+    oc_token_store_amiga_ops(&ops, OC_TOKEN_STORE_WAIT_WORKER);
+    /* Review #5: the record names its gateway id and the transport and pin
+     * it was paired over, in one checksummed record; it is used only for
+     * both. Without one, only a token for exactly this connection (or,
+     * with no record at all, the installer's unbound one) is logged in
+     * with, from memory: the record on disk stays until it authenticated
+     * (#4/#5). File lock, then token lock, as Settings takes them. */
+    oc_chat_amiga_files_obtain();
+    chosen = oc_pairing_start(&runtime->pairing, &ops, runtime->config.token_path,
+        runtime->config.credential_path, runtime->config.gateway_id, transport, binding,
+        &runtime->credential);
+    ok = take_choice(turn, runtime, chosen);
     oc_chat_amiga_files_release();
-    wipe(runtime->bootstrap, sizeof(runtime->bootstrap));
-    if (!ok) oc_credential_wipe(&runtime->credential);
+    wipe(transport, sizeof(transport));
+    return ok;
+}
+
+/* Before every (re)try with a pending token: still the one pending, the
+ * record unchanged, or a fresh choice (review: a token forgotten or
+ * replaced while the approval was awaited is never sent again). 1 to go
+ * on with runtime->credential, 0 failed (error set), 2 busy: try later. */
+static int recheck_pending(oc_chat_amiga_turn *turn, chat_runtime *runtime)
+{
+    oc_pairing_result chosen;
+    int ok;
+    if (!runtime->pairing.active) return 1;
+    oc_chat_amiga_files_obtain();
+    chosen = oc_pairing_refresh(&runtime->pairing, &runtime->credential);
+    ok = chosen == OC_PAIRING_BUSY ? 2 : take_choice(turn, runtime, chosen);
+    oc_chat_amiga_files_release();
     return ok;
 }
 
@@ -817,15 +1010,22 @@ static int authenticate(
                 gateway_frame.timestamp_ms, "1", OC_APP_VERSION,
                 gateway_frame.supports_device_label ? runtime->config.display_name : NULL,
                 credential->token_kind == OC_CREDSTORE_TOKEN_DEVICE ? "deviceToken" : "token",
-                credential->token) != OC_OK ||
-            !oc_amiga_ws_send(ws, OC_WS_OPCODE_TEXT, (const unsigned char *)runtime->connect_request,
+                credential->token) != OC_OK) {
+            set_error_id(turn, MSG_ERR_LOGIN_SEND);
+            break;
+        }
+        if (!oc_amiga_ws_send(ws, OC_WS_OPCODE_TEXT, (const unsigned char *)runtime->connect_request,
                 strlen(runtime->connect_request), cancelled, context)) {
             set_error_id(turn, MSG_ERR_LOGIN_SEND);
+            /* The connection broke (e.g. the stack shut down meanwhile):
+             * the Gateway refused nothing, so background reconnects go on. */
+            result = cancelled(context) ? 0 : 2;
             break;
         }
         wipe(runtime->connect_request, sizeof(runtime->connect_request));
         if (next_text(runtime, context, 0) != OC_AMIGA_WS_MESSAGE) {
             set_error_id(turn, MSG_ERR_LOGIN_NO_ANSWER);
+            result = cancelled(context) ? 0 : 2;
             break;
         }
         if (oc_decode_gateway_frame_with_tokens((const char *)ws->reader.message,
@@ -842,11 +1042,31 @@ static int authenticate(
             if ((payload_contains(ws->reader.message, ws->reader.message_length, "PAIRING_REQUIRED") ||
                     payload_contains(ws->reader.message, ws->reader.message_length, "NOT_PAIRED")) &&
                     pairing_attempt < 120U && !cancelled(context)) {
+                int checked;
                 pairing_attempt++;
                 oc_amiga_worker_progress(context, 5U, pairing_attempt);
                 oc_amiga_ws_close(ws, 1000U);
-                Delay(50UL);
-                continue;
+                /* Awaiting the owner's approval: the token is checked
+                 * again before every new login (forgotten or replaced
+                 * meanwhile: never sent again), the locks only for that,
+                 * never across the network. Busy: not sent this round. */
+                for (;;) {
+                    Delay(50UL);
+                    if (cancelled(context)) {
+                        checked = 0;
+                        break;
+                    }
+                    checked = recheck_pending(turn, runtime);
+                    if (checked != 2) break;
+                    if (++pairing_attempt >= 120U) {
+                        set_error_id(turn, MSG_ERR_TOKEN_BUSY);
+                        checked = 0;
+                        break;
+                    }
+                }
+                if (checked == 1) continue;
+                if (cancelled(context)) set_error_id(turn, MSG_ERR_LOGIN_REJECTED);
+                break;
             }
             set_error_id(turn, MSG_ERR_LOGIN_REJECTED);
             break;
@@ -857,12 +1077,52 @@ static int authenticate(
             set_error_id(turn, MSG_ERR_HELLO_AUTH);
             break;
         }
-        if (credential->token_kind == OC_CREDSTORE_TOKEN_BOOTSTRAP && hello_auth.has_device_token) {
-            int promoted;
+        if (runtime->pairing.active) {
+            /* The pending token authenticated: now, and only now, its
+             * pairing becomes the record (the previous one is kept as
+             * .old), with the device token when the Gateway issued one -
+             * in one hold of the locks, and only if the token is still
+             * the one pending and the record unchanged (review: Neu
+             * koppeln or a new token while the approval was awaited). */
+            oc_pairing_result finished;
             oc_chat_amiga_files_obtain();
+            finished = oc_pairing_finish(&runtime->pairing,
+                hello_auth.has_device_token ? hello_auth.device_token : NULL);
+            oc_chat_amiga_files_release();
+            oc_credential_wipe(credential);
+            if (finished == OC_PAIRING_STALE) {
+                /* Nothing written: this login is not used; decide anew
+                 * (a new token logs in, a forgotten pairing stops). */
+                oc_amiga_ws_close(ws, 1000U);
+                wipe(&hello_auth, sizeof(hello_auth));
+                if (cancelled(context) || ++pairing_attempt >= 120U) {
+                    set_error_id(turn, MSG_ERR_TOKEN_SAVE);
+                    break;
+                }
+                /* Its own error when there is nothing left to log in. */
+                if (load_credentials(turn, runtime)) continue;
+                break;
+            }
+            if (finished != OC_PAIRING_INSTALLED) {
+                set_error_id(turn, finished == OC_PAIRING_BUSY ? MSG_ERR_TOKEN_BUSY
+                    : finished == OC_PAIRING_TOKEN_INVALID ? MSG_ERR_TOKEN_INVALID
+                    : MSG_ERR_TOKEN_SAVE);
+                break;
+            }
+        } else if (credential->token_kind == OC_CREDSTORE_TOKEN_BOOTSTRAP &&
+                   hello_auth.has_device_token) {
+            /* A bootstrap record of an earlier build: promoted as before. */
+            int promoted;
+            char binding[OC_TOKEN_BINDING_CAPACITY];
+            oc_chat_amiga_files_obtain();
+            copy_text(runtime->bootstrap, sizeof(runtime->bootstrap), credential->token);
             promoted = oc_credstore_promote(runtime->config.credential_path,
-                runtime->config.gateway_id, hello_auth.device_token) == OC_CREDSTORE_OK;
-            if (promoted) remove(runtime->config.token_path);
+                runtime->config.gateway_id, credential->transport,
+                hello_auth.device_token) == OC_CREDSTORE_OK;
+            if (promoted && chat_binding(runtime, binding, sizeof(binding)))
+                (void)oc_config_amiga_token_consume(runtime->config.token_path, binding,
+                    runtime->bootstrap);
+            wipe(runtime->bootstrap, sizeof(runtime->bootstrap));
             oc_chat_amiga_files_release();
             if (!promoted) {
                 set_error_id(turn, MSG_ERR_TOKEN_SAVE);
@@ -874,6 +1134,8 @@ static int authenticate(
     }
     wipe(runtime->connect_request, sizeof(runtime->connect_request));
     wipe(&hello_auth, sizeof(hello_auth));
+    /* Aborted, refused or failed: the pending token leaves memory. */
+    oc_pairing_wipe(&runtime->pairing);
     return result;
 }
 
@@ -957,7 +1219,7 @@ static int probe_link(oc_chat_amiga_turn *turn, chat_runtime *runtime, oc_amiga_
     }
     started = now_seconds();
     while (now_seconds() - started <= OC_CHAT_LINK_PROBE_WAIT_S) {
-        status = oc_amiga_ws_next(&runtime->ws, 200U, cancelled, context);
+        status = read_frame(runtime, 200U, cancelled, context);
         if (cancelled(context)) return 0;
         if (status == OC_AMIGA_WS_IDLE) continue;
         if (status == OC_AMIGA_WS_FAILED || status == OC_AMIGA_WS_CLOSED) {
@@ -999,6 +1261,7 @@ static oc_worker_outcome run_send(
     unsigned long deadline;
     int slot;
     int abort_sent;
+    int built;
     ws = &runtime->ws;
     turn->send_result = OC_CHAT_SEND_RESULT_UNSENT;
     /* A one-shot job (no session) sends to its configured chat. */
@@ -1007,9 +1270,7 @@ static oc_worker_outcome run_send(
     if (runtime->send_run[0] == '\0') make_run_id(runtime->send_run, sizeof(runtime->send_run));
     copy_text(turn->run_id, sizeof(turn->run_id), runtime->send_run);
     if (runtime->send_key[0] == '\0' || runtime->send_run[0] == '\0' ||
-        !take_id(runtime, send_id, sizeof(send_id)) ||
-        oc_build_chat_send_request(runtime->json, sizeof(runtime->json), send_id,
-            runtime->send_key, turn->message, runtime->send_run) != OC_OK) {
+        !take_id(runtime, send_id, sizeof(send_id))) {
         set_error_id(turn, MSG_SEND_FAILED);
         return OC_WORKER_OUTCOME_FAILED;
     }
@@ -1018,10 +1279,20 @@ static oc_worker_outcome run_send(
         set_error_id(turn, MSG_ERR_TOO_MANY_RUNS);
         return OC_WORKER_OUTCOME_FAILED;
     }
-    /* From here on the Gateway may have the message: it is never replayed. */
+    /* From the first byte on the Gateway may have the message: it is never
+     * replayed. A request that could not be built wrote nothing. */
     *phase = OC_CHAT_SEND_WRITTEN;
     turn->send_result = OC_CHAT_SEND_RESULT_UNCERTAIN;
-    if (!send_text(runtime, context, runtime->json)) {
+    if (!write_chat_send(turn, runtime, context, send_id, &built)) {
+        if (!built) {
+            slot = oc_chat_run_table_find(&runtime->runs, runtime->send_key, runtime->send_run);
+            oc_chat_run_table_remove(&runtime->runs, slot);
+            /* As before the run was registered: nothing left the Amiga. */
+            *phase = OC_CHAT_SEND_UNSENT;
+            turn->send_result = OC_CHAT_SEND_RESULT_UNSENT;
+            set_error_id(turn, MSG_SEND_FAILED);
+            return OC_WORKER_OUTCOME_FAILED;
+        }
         set_error_id(turn, cancelled(context) ? MSG_ERR_SEND_ABORTED : MSG_ERR_SEND_LINK);
         return OC_WORKER_OUTCOME_FAILED;
     }
@@ -1108,6 +1379,7 @@ static oc_worker_outcome run_request(
     char id_pattern[24];
     ws = &runtime->ws;
     error_text[0] = '\0';
+    turn->request_refused = 0;
     if (!take_id(runtime, request_id, sizeof(request_id))) built = OC_INVALID_ARGUMENT;
     else if (job == OC_CHAT_AMIGA_JOB_DESCRIBE)
         built = oc_build_sessions_describe_request(runtime->json, sizeof(runtime->json),
@@ -1169,6 +1441,7 @@ static oc_worker_outcome run_request(
                 ws->reader.message_length, request_id, error_text, error_capacity) == OC_OK) {
             if (error_text[0] == '\0')
                 copy_error_id(error_text, error_capacity, MSG_ERR_REQUEST_REJECTED);
+            turn->request_refused = 1;
             return OC_WORKER_OUTCOME_FAILED;
         }
         if (job == OC_CHAT_AMIGA_JOB_DESCRIBE) {
@@ -1199,8 +1472,11 @@ static oc_worker_outcome run_request(
             *code = 0L;
             return OC_WORKER_OUTCOME_COMPLETED;
         }
-        /* Other events share the socket; only our response may end the wait. */
-        if (!payload_contains(ws->reader.message, ws->reader.message_length, id_pattern)) {
+        /* Other events share the socket; only our response may end the wait.
+         * The id pattern is a cheap prefilter: a payload may contain it. */
+        if (!payload_contains(ws->reader.message, ws->reader.message_length, id_pattern) ||
+            !oc_chat_is_response_to((const char *)ws->reader.message,
+                ws->reader.message_length, request_id)) {
             note_foreign_event(turn, runtime);
             continue;
         }
@@ -1208,6 +1484,11 @@ static oc_worker_outcome run_request(
             copy_error_id(error_text, error_capacity, MSG_ERR_LIST_TOO_MANY);
             return OC_WORKER_OUTCOME_FAILED;
         }
+        /* Our answer, but not readable: no other frame can answer this
+         * request, so waiting would only end in the timeout and a broken
+         * link (review A-03). */
+        copy_error_id(error_text, error_capacity, MSG_ERR_GATEWAY);
+        return OC_WORKER_OUTCOME_FAILED;
     }
 }
 
@@ -1286,8 +1567,11 @@ static oc_worker_outcome run_history_page(
                 if (turn->error[0] == '\0') set_error_id(turn, MSG_ERR_REQUEST_REJECTED);
                 return OC_WORKER_OUTCOME_FAILED;
             }
-            /* Other events share the socket; only our response may end the wait. */
-            if (!payload_contains(ws->reader.message, ws->reader.message_length, id_pattern)) {
+            /* Other events share the socket; only our response may end the
+             * wait. The id pattern is a cheap prefilter. */
+            if (!payload_contains(ws->reader.message, ws->reader.message_length, id_pattern) ||
+                !oc_chat_is_response_to((const char *)ws->reader.message,
+                    ws->reader.message_length, request_id)) {
                 note_foreign_event(turn, runtime);
                 continue;
             }
@@ -1308,7 +1592,14 @@ static oc_worker_outcome run_history_page(
             }
             FreeVec(turn->page_text);
             turn->page_text = NULL;
-            if (decoded == OC_BUFFER_TOO_SMALL) overflow = 1;
+            if (decoded == OC_BUFFER_TOO_SMALL) {
+                overflow = 1;
+            } else {
+                /* Our answer, but not readable: fail now instead of after
+                 * the timeout with a broken link (review A-03). */
+                set_error_id(turn, MSG_ERR_GATEWAY);
+                return OC_WORKER_OUTCOME_FAILED;
+            }
         }
         if (oc_chat_history_attempt_shrink(&attempt)) continue;
         turn->page_text = (char *)AllocVec(128UL, MEMF_PUBLIC);
@@ -1329,17 +1620,19 @@ static oc_worker_outcome run_history_page(
 /* Live output of any run in the session, shown like a send's (stage 4). */
 static void apply_live_output(chat_runtime *runtime)
 {
-    oc_amiga_ws *ws;
-    ws = &runtime->ws;
-    if (oc_chat_decode_progress_event((const char *)ws->reader.message, ws->reader.message_length,
-            runtime->config.session_key, &runtime->progress) == OC_OK) {
-        live_apply_progress(runtime, &runtime->progress);
+    /* The frame's readings for any session, then the open chat's key, as
+     * oc_chat_decode_progress_event/oc_chat_decode_event check it. */
+    if (decode_any_progress(runtime) &&
+            oc_chat_session_keys_match(runtime->frame.progress.session_key,
+                runtime->config.session_key)) {
+        live_apply_progress(runtime, &runtime->frame.progress);
         return;
     }
-    if (oc_chat_decode_event((const char *)ws->reader.message, ws->reader.message_length,
-            runtime->config.session_key, &runtime->event) == OC_OK &&
-            runtime->event.state == OC_CHAT_STATE_DELTA)
-        live_apply_chat(runtime, &runtime->event);
+    if (decode_any_chat_event(runtime) &&
+            oc_chat_session_keys_match(runtime->frame.event.session_key,
+                runtime->config.session_key) &&
+            runtime->frame.event.state == OC_CHAT_STATE_DELTA)
+        live_apply_chat(runtime, &runtime->frame.event);
 }
 
 /*
@@ -1494,8 +1787,17 @@ static oc_worker_outcome run_query(
             (job == OC_CHAT_AMIGA_JOB_HISTORY || job == OC_CHAT_AMIGA_JOB_NAVIGATE)) {
         outcome = run_request(turn, runtime, context, code, OC_CHAT_AMIGA_JOB_DESCRIBE,
             turn->error, sizeof(turn->error));
-        if (outcome != OC_WORKER_OUTCOME_COMPLETED) return outcome;
-        if (turn->restored_chat_missing) return OC_WORKER_OUTCOME_COMPLETED;
+        if (oc_ce_describe_skipped(outcome, turn->request_refused)) {
+            /* An older Gateway without sessions.describe (review A-09): the
+             * chat loads unchecked; a real problem shows in its history. */
+            turn->error[0] = '\0';
+            turn->request_refused = 0;
+            turn->restored_chat_missing = 0;
+        } else if (outcome != OC_WORKER_OUTCOME_COMPLETED) {
+            return outcome;
+        } else if (turn->restored_chat_missing) {
+            return OC_WORKER_OUTCOME_COMPLETED;
+        }
     }
     if (job == OC_CHAT_AMIGA_JOB_HISTORY)
         return run_history_page(turn, runtime, context, code, 0UL, 0U);
@@ -1547,6 +1849,7 @@ static void reset_results(oc_chat_amiga_turn *turn)
     turn->created_key[0] = '\0';
     turn->error[0] = '\0';
     turn->connect_failed = 0;
+    turn->request_refused = 0;
     turn->run_id[0] = '\0';
     turn->send_result = (int)OC_CHAT_SEND_RESULT_UNSENT;
     turn->page_merged = 0;
@@ -1722,6 +2025,7 @@ static void run_command(oc_chat_amiga_turn *turn, chat_runtime *runtime, oc_amig
     turn->link_authentications = runtime->link.authentications;
     turn->link_drops = runtime->link.drops;
     turn->link_requests = runtime->link.requests;
+    turn->link_breaks_cleared = runtime->ws.breaks_cleared;
     turn->done_seq = seq;
     /* The result must reach the window; retry while public memory is short. */
     while (!oc_amiga_worker_progress(context, OC_CHAT_AMIGA_STAGE_DONE, (unsigned long)outcome)) {
@@ -1785,14 +2089,14 @@ static void idle_subscription(
             continue;
         }
         if (status != OC_AMIGA_WS_MESSAGE) return;
-        if (oc_decode_gateway_frame_with_tokens((const char *)ws->reader.message,
+        /* A chat or agent event is never the answer. */
+        if (!stream_frame(runtime) &&
+            oc_decode_gateway_frame_with_tokens((const char *)ws->reader.message,
                 ws->reader.message_length, &frame, runtime->gateway_tokens,
                 CHAT_GATEWAY_TOKEN_CAPACITY) == OC_OK &&
             frame.kind == OC_GATEWAY_FRAME_RESPONSE && strcmp(frame.id, request_id) == 0)
             break;
-        decoded = oc_chat_decode_session_signal((const char *)ws->reader.message,
-            ws->reader.message_length, runtime->config.session_key, runtime->gateway_tokens,
-            CHAT_GATEWAY_TOKEN_CAPACITY, &signal);
+        decoded = session_signal(runtime, &signal);
         (void)oc_history_live_feed(&runtime->live, decoded, &signal);
         (void)route_run_frame(runtime);
     }
@@ -1883,7 +2187,7 @@ static void idle_step(oc_chat_amiga_turn *turn, chat_runtime *runtime, oc_amiga_
         }
         return;
     }
-    status = oc_amiga_ws_next(ws, CHAT_IDLE_SLICE_MS, NULL, NULL);
+    status = read_frame(runtime, CHAT_IDLE_SLICE_MS, NULL, NULL);
     now = now_seconds();
     if (status == OC_AMIGA_WS_IDLE) {
         oc_chat_link_keepalive keep;
@@ -1917,9 +2221,7 @@ static void idle_step(oc_chat_amiga_turn *turn, chat_runtime *runtime, oc_amiga_
         (void)route_run_frame(runtime);
         return;
     }
-    decoded = oc_chat_decode_session_signal((const char *)ws->reader.message,
-        ws->reader.message_length, runtime->config.session_key, runtime->gateway_tokens,
-        CHAT_GATEWAY_TOKEN_CAPACITY, &signal);
+    decoded = session_signal(runtime, &signal);
     action = oc_history_live_feed(&runtime->live, decoded, &signal);
     if (decoded == OC_BUFFER_TOO_SMALL ||
         (decoded == OC_OK && (signal.kind == OC_CHAT_SIGNAL_MESSAGE ||
@@ -1943,6 +2245,7 @@ static void report_link(oc_chat_amiga_turn *turn, chat_runtime *runtime, oc_amig
     turn->link_authentications = runtime->link.authentications;
     turn->link_drops = runtime->link.drops;
     turn->link_requests = runtime->link.requests;
+    turn->link_breaks_cleared = runtime->ws.breaks_cleared;
     (void)oc_amiga_worker_progress(context, OC_CHAT_AMIGA_STAGE_LINK, (unsigned long)state);
 }
 
@@ -2098,6 +2401,8 @@ oc_worker_outcome oc_chat_amiga_worker_body(
     /* Missing or foreign credentials fail before any connection. */
     if (!load_credentials(turn, runtime)) goto cleanup;
     oc_credential_wipe(&runtime->credential);
+    /* Only a check: every login chooses (and checks) again. */
+    oc_pairing_wipe(&runtime->pairing);
     oc_amiga_worker_progress(context, 1U, 0UL);
     if (runtime->session) {
         outcome = run_session(turn, runtime, context, code);
@@ -2113,6 +2418,7 @@ cleanup:
     turn->link_authentications = runtime->link.authentications;
     turn->link_drops = runtime->link.drops;
     turn->link_requests = runtime->link.requests;
+    turn->link_breaks_cleared = runtime->ws.breaks_cleared;
     /* A session hands pages over and frees them itself; none may survive it. */
     if (runtime->session && turn->page_text != NULL) {
         FreeVec(turn->page_text);
@@ -2169,14 +2475,12 @@ void oc_chat_amiga_check_activity(oc_chat_amiga_turn *turn)
     Permit();
 }
 
-void oc_chat_amiga_stop(oc_amiga_worker *worker, struct MsgPort *port)
+unsigned long oc_chat_amiga_stop(
+    oc_amiga_worker *worker,
+    struct MsgPort *port,
+    oc_amiga_worker_overdue_fn overdue,
+    void *overdue_user)
 {
-    ULONG signal;
-    signal = 1UL << port->mp_SigBit;
-    if (oc_worker_job_is_busy(&worker->job)) (void)oc_amiga_worker_cancel(worker);
-    while (!oc_amiga_worker_finished(worker)) {
-        oc_amiga_worker_dispatch(port);
-        if (!oc_amiga_worker_finished(worker)) Wait(signal);
-    }
-    oc_amiga_worker_dispatch(port);
+    return oc_amiga_worker_stop(worker, port, OC_AMIGA_WORKER_STOP_ROUND_TICKS,
+        overdue, overdue_user);
 }

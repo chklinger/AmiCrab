@@ -2,7 +2,9 @@
 #include <devices/timer.h>
 #include <exec/io.h>
 #include <exec/ports.h>
+#include <dos/dos.h>
 
+#include <proto/dos.h>
 #include <proto/exec.h>
 
 #include "openclaw/oc_chat_timer_amiga.h"
@@ -40,17 +42,34 @@ ULONG oc_chat_timer_amiga_sigmask(const oc_chat_timer_amiga *timer)
     return timer->open ? 1UL << timer->port->mp_SigBit : 0UL;
 }
 
+static unsigned long now_ticks(void)
+{
+    struct DateStamp stamp;
+    DateStamp(&stamp);
+    return (unsigned long)stamp.ds_Days * 4320000UL + (unsigned long)stamp.ds_Minute * 3000UL +
+        (unsigned long)stamp.ds_Tick;
+}
+
 void oc_chat_timer_amiga_arm(oc_chat_timer_amiga *timer, unsigned long ticks)
 {
     unsigned long seconds;
     unsigned long micros;
-    if (!timer->open || timer->pending) return;
+    unsigned long now;
+    if (!timer->open) return;
+    now = now_ticks();
+    /* The earliest wish wins (#28): a later one keeps the pending request,
+     * whose wakeup lets its duty wish again. */
+    if (timer->pending) {
+        if (!oc_chat_timer_sooner(timer->due, now, ticks)) return;
+        oc_chat_timer_amiga_cancel(timer);
+    }
     oc_chat_timer_split(ticks, &seconds, &micros);
     timer->request->tr_node.io_Command = TR_ADDREQUEST;
     timer->request->tr_time.tv_secs = seconds;
     timer->request->tr_time.tv_micro = micros;
     SendIO((struct IORequest *)timer->request);
     timer->pending = 1;
+    timer->due = now + ticks;
 }
 
 void oc_chat_timer_amiga_cancel(oc_chat_timer_amiga *timer)

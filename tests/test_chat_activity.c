@@ -158,6 +158,167 @@ static void test_roster_flag(void)
     CHECK((entries[3].flags & OC_CHAT_SESSION_RUNNING) == 0U);
     CHECK((entries[3].flags & OC_CHAT_SESSION_ACTIVE) != 0U);
     CHECK((entries[4].flags & OC_CHAT_SESSION_RUNNING) == 0U);
+    /* Working linked children are their own flag, beside the chat's own
+     * (idle) run state; nothing else carries it. */
+    CHECK((entries[3].flags & OC_CHAT_SESSION_CHILDREN_ACTIVE) != 0U);
+    CHECK((entries[0].flags & OC_CHAT_SESSION_CHILDREN_ACTIVE) == 0U);
+    CHECK((entries[1].flags & OC_CHAT_SESSION_CHILDREN_ACTIVE) == 0U);
+    CHECK((entries[2].flags & OC_CHAT_SESSION_CHILDREN_ACTIVE) == 0U);
+    CHECK((entries[6].flags & OC_CHAT_SESSION_CHILDREN_ACTIVE) == 0U);
+}
+
+/*
+ * Christian's case: the parent hands work to linked helpers and yields or
+ * finishes its own turn. Gateway-shaped compact rows (hasActiveRun false,
+ * hasActiveSubagentRun true while helpers work, omitted afterwards).
+ */
+static void decode_roster(const char *json, oc_chat_session_entry *entries, unsigned int *count)
+{
+    static oc_json_token roster_tokens[1024];
+    *count = 0U;
+    CHECK(oc_chat_decode_sessions(json, strlen(json), "s9", roster_tokens, 1024U, entries, 8U,
+        count) == OC_OK);
+}
+
+static void test_children(void)
+{
+    static const char working[] =
+        "{\"type\":\"res\",\"id\":\"s9\",\"ok\":true,\"payload\":{\"sessions\":["
+        "{\"key\":\"" CHAT_A "\",\"rowMode\":\"compact\",\"hasActiveRun\":false,\"status\":\"done\","
+        "\"hasActiveSubagentRun\":true,\"childSessions\":[\"agent:main:subagent:h1\","
+        "\"agent:main:subagent:h2\"]},"
+        "{\"key\":\"" CHAT_B "\",\"rowMode\":\"compact\",\"hasActiveRun\":true,\"status\":\"queued\"},"
+        "{\"key\":\"agent:main:subagent:h1\",\"hasActiveRun\":true,\"status\":\"running\","
+        "\"hasActiveSubagentRun\":true,\"spawnedBy\":\"" CHAT_A "\"}"
+        "]}}";
+    static const char done[] =
+        "{\"type\":\"res\",\"id\":\"s9\",\"ok\":true,\"payload\":{\"sessions\":["
+        "{\"key\":\"" CHAT_A "\",\"rowMode\":\"compact\",\"hasActiveRun\":false,\"status\":\"done\","
+        "\"childSessions\":[\"agent:main:subagent:h1\",\"agent:main:subagent:h2\"]},"
+        "{\"key\":\"" CHAT_B "\",\"rowMode\":\"compact\",\"hasActiveRun\":true,\"status\":\"queued\"}"
+        "]}}";
+    oc_chat_activity activity;
+    oc_chat_activity_gate gate;
+    oc_chat_session_entry rows[8];
+    unsigned int count;
+    unsigned long report;
+    unsigned long now;
+    report = 0UL;
+    now = 1000UL;
+    oc_chat_activity_init(&activity);
+    oc_chat_activity_gate_reset(&gate);
+
+    /* Nothing known yet: the parent's own run starts and ends quickly
+     * (yields) after spawning a helper. The helper's start (gated to once)
+     * asks for a roster check, which finds the working child. */
+    CHECK(oc_chat_activity_signal(&activity, CHAT_A, "p0", OC_CHAT_RUN_SIGNAL_ACTIVE, ++report, now));
+    CHECK(oc_chat_activity_gate_pass(&gate, "agent:main:subagent:h0", "c0",
+        OC_CHAT_RUN_SIGNAL_ACTIVE, now));
+    CHECK(!oc_chat_activity_gate_pass(&gate, "agent:main:subagent:h0", "c0",
+        OC_CHAT_RUN_SIGNAL_ACTIVE, now + 10UL * OC_CHAT_RUN_ACTIVITY_INTERVAL_S));
+    CHECK(!oc_chat_activity_signal(&activity, "agent:main:subagent:h0", "c0",
+        OC_CHAT_RUN_SIGNAL_ACTIVE, ++report, now));
+    CHECK(oc_chat_activity_check_wanted(&activity));
+    CHECK(oc_chat_activity_signal(&activity, CHAT_A, "p0", OC_CHAT_RUN_SIGNAL_END, ++report, ++now));
+    CHECK(!oc_chat_activity_running(&activity, NULL, CHAT_A));
+    CHECK(oc_chat_activity_check_due(&activity, now));
+    oc_chat_activity_check_started(&activity, now);
+    decode_roster(working, rows, &count);
+    CHECK(oc_chat_activity_roster(&activity, rows, count, report, ++now));
+    CHECK(oc_chat_activity_running(&activity, NULL, CHAT_A));
+    /* Further helper starts while a children fact is known: no extra list. */
+    CHECK(!oc_chat_activity_signal(&activity, "agent:main:subagent:h9", "c9",
+        OC_CHAT_RUN_SIGNAL_ACTIVE, ++report, now));
+    CHECK(!oc_chat_activity_check_wanted(&activity));
+    oc_chat_activity_init(&activity);
+
+    /* The parent's own run starts, helpers are spawned, then it yields. */
+    CHECK(oc_chat_activity_signal(&activity, CHAT_A, "p1", OC_CHAT_RUN_SIGNAL_ACTIVE, ++report, now));
+    decode_roster(working, rows, &count);
+    CHECK(count == 3U);
+    /* (A roster requested just before p1 started.) */
+    CHECK(oc_chat_activity_roster(&activity, rows, count, report - 1UL, ++now));
+    CHECK(oc_chat_activity_count(&activity) == 2U);
+    CHECK(oc_chat_activity_signal(&activity, CHAT_A, "p1", OC_CHAT_RUN_SIGNAL_END, ++report, ++now));
+    /* The parent's own END does not take the helpers' symbol along. */
+    CHECK(oc_chat_activity_running(&activity, NULL, CHAT_A));
+    /* ... nor does a roster that says the parent itself is idle while the
+     * helpers still work. */
+    CHECK(!oc_chat_activity_roster(&activity, rows, count, report, ++now));
+    CHECK(oc_chat_activity_running(&activity, NULL, CHAT_A));
+    /* A queued-only chat never shows it; a subagent row is never stored. */
+    CHECK(!oc_chat_activity_running(&activity, NULL, CHAT_B));
+    CHECK(!oc_chat_activity_running(&activity, NULL, "agent:main:subagent:h1"));
+    CHECK(oc_chat_activity_count(&activity) == 1U);
+    /* A new own run of the parent and its end keep the children fact. */
+    CHECK(oc_chat_activity_signal(&activity, CHAT_A, "p2", OC_CHAT_RUN_SIGNAL_ACTIVE, ++report, ++now));
+    CHECK(oc_chat_activity_count(&activity) == 2U);
+    CHECK(oc_chat_activity_signal(&activity, CHAT_A, "p2", OC_CHAT_RUN_SIGNAL_END, ++report, ++now));
+    CHECK(oc_chat_activity_running(&activity, NULL, CHAT_A));
+    CHECK(oc_chat_activity_check_wanted(&activity));
+    oc_chat_activity_check_started(&activity, now);
+
+    /* Long silent helper work: the regular quiet check confirms it. */
+    CHECK(!oc_chat_activity_check_due(&activity, now + OC_CHAT_ACTIVITY_CHECK_S - 1UL));
+    now += OC_CHAT_ACTIVITY_CHECK_S;
+    CHECK(oc_chat_activity_check_due(&activity, now));
+    oc_chat_activity_check_started(&activity, now);
+    CHECK(!oc_chat_activity_roster(&activity, rows, count, report, now));
+    CHECK(!oc_chat_activity_tick(&activity, now + OC_CHAT_ACTIVITY_STALE_S - 1UL));
+    CHECK(oc_chat_activity_running(&activity, NULL, CHAT_A));
+
+    /* The first helper ends: its END (a subagent key) passes the worker's
+     * gate as a hint, is never stored, and asks for a roster check soon. */
+    CHECK(oc_chat_activity_gate_pass(&gate, "agent:main:subagent:h1", "c1",
+        OC_CHAT_RUN_SIGNAL_END, now));
+    CHECK(!oc_chat_activity_check_wanted(&activity));
+    CHECK(!oc_chat_activity_signal(&activity, "agent:main:subagent:h1", "c1",
+        OC_CHAT_RUN_SIGNAL_END, ++report, ++now));
+    CHECK(oc_chat_activity_check_wanted(&activity));
+    CHECK(oc_chat_activity_check_due(&activity, now));
+    oc_chat_activity_check_started(&activity, now);
+    /* The second helper still works: the symbol stays. */
+    CHECK(!oc_chat_activity_roster(&activity, rows, count, report, ++now));
+    CHECK(oc_chat_activity_running(&activity, NULL, CHAT_A));
+    /* The last helper ends: the check right after it clears the symbol. */
+    CHECK(!oc_chat_activity_signal(&activity, "agent:main:subagent:h2", "c2",
+        OC_CHAT_RUN_SIGNAL_END, ++report, ++now));
+    CHECK(oc_chat_activity_check_due(&activity, now));
+    oc_chat_activity_check_started(&activity, now);
+    decode_roster(done, rows, &count);
+    CHECK(count == 2U);
+    CHECK(oc_chat_activity_roster(&activity, rows, count, report, ++now));
+    CHECK(!oc_chat_activity_running(&activity, NULL, CHAT_A));
+    CHECK(!oc_chat_activity_running(&activity, NULL, CHAT_B));
+    CHECK(oc_chat_activity_count(&activity) == 0U);
+    /* Nothing left: further ends request no checks, nothing needs a clock. */
+    CHECK(!oc_chat_activity_signal(&activity, "agent:main:subagent:h3", "c3",
+        OC_CHAT_RUN_SIGNAL_END, ++report, ++now));
+    CHECK(!oc_chat_activity_check_wanted(&activity));
+    CHECK(!oc_chat_activity_check_due(&activity, now + 10UL * OC_CHAT_ACTIVITY_CHECK_S));
+
+    /* Report order: a roster requested before a newer confirmation, and
+     * answered after it, cannot clear that newer children fact. */
+    oc_chat_activity_init(&activity);
+    decode_roster(working, rows, &count);
+    CHECK(oc_chat_activity_roster(&activity, rows, count, 10UL, 2000UL));
+    decode_roster(done, rows, &count);
+    CHECK(!oc_chat_activity_roster(&activity, rows, count, 9UL, 2001UL));
+    CHECK(oc_chat_activity_running(&activity, NULL, CHAT_A));
+    CHECK(oc_chat_activity_roster(&activity, rows, count, 10UL, 2002UL));
+    CHECK(!oc_chat_activity_running(&activity, NULL, CHAT_A));
+
+    /* A lost connection hides it like every foreign fact; the reconnect
+     * check restores it while helpers still work. Without confirmation it
+     * expires after the last-resort limit, never sticks. */
+    decode_roster(working, rows, &count);
+    CHECK(oc_chat_activity_roster(&activity, rows, count, 11UL, 3000UL));
+    CHECK(oc_chat_activity_link_lost(&activity));
+    CHECK(!oc_chat_activity_running(&activity, NULL, CHAT_A));
+    CHECK(oc_chat_activity_roster(&activity, rows, count, 12UL, 3001UL));
+    CHECK(oc_chat_activity_running(&activity, NULL, CHAT_A));
+    CHECK(oc_chat_activity_tick(&activity, 3001UL + OC_CHAT_ACTIVITY_STALE_S));
+    CHECK(!oc_chat_activity_running(&activity, NULL, CHAT_A));
 }
 
 static void make_entry(oc_chat_session_entry *entry, const char *key, int running)
@@ -271,11 +432,20 @@ static void test_roster(void)
     /* A later roster (requested after the end) that says running wins. */
     CHECK(oc_chat_activity_roster(&activity, rows, 1U, 1UL, 62UL));
     CHECK(oc_chat_activity_running(&activity, NULL, CHAT_A));
-    /* A concrete run replaces the run-less fact; its end clears the chat. */
+    /* A concrete run replaces the run-less fact. #116: the Gateway's
+     * aggregate behind that fact may count another owner, so its end keeps
+     * the chat (unidentified) until a check requested after the end says
+     * idle. */
     CHECK(oc_chat_activity_signal(&activity, CHAT_A, "x2", OC_CHAT_RUN_SIGNAL_ACTIVE, 2UL, 63UL));
     CHECK(oc_chat_activity_count(&activity) == 1U);
+    CHECK(oc_chat_activity_state(&activity, NULL, CHAT_A) == OC_CHAT_ACTIVITY_KNOWN);
     CHECK(oc_chat_activity_signal(&activity, CHAT_A, "x2", OC_CHAT_RUN_SIGNAL_END, 3UL, 64UL));
+    CHECK(oc_chat_activity_state(&activity, NULL, CHAT_A) == OC_CHAT_ACTIVITY_UNIDENTIFIED);
+    CHECK(oc_chat_activity_check_due(&activity, 65UL) && activity.held == 1UL);
+    make_entry(&rows[0], CHAT_A, 0);
+    CHECK(oc_chat_activity_roster(&activity, rows, 1U, 3UL, 66UL));
     CHECK(!oc_chat_activity_running(&activity, NULL, CHAT_A));
+    make_entry(&rows[0], CHAT_A, 1);
 
     /* Not running at the snapshot: evidence seen before its request ends,
      * evidence seen after it stays. */
@@ -295,6 +465,94 @@ static void test_roster(void)
     CHECK(oc_chat_activity_tick(&activity, 74UL + OC_CHAT_ACTIVITY_STALE_S));
     CHECK(oc_chat_activity_running(&activity, NULL, CHAT_C));
     CHECK(!oc_chat_activity_running(&activity, NULL, CHAT_MAIN));
+}
+
+/* 1.0.22 #116: a background owner of the chat (counted by the Gateway's
+ * hasActiveRun aggregate, no events of its own) outlives the chat's turn;
+ * the symbol stays, ends with the Gateway's IDLE, and other chats or
+ * processes never light it. */
+static void test_background_owner(void)
+{
+    oc_chat_activity activity;
+    oc_chat_session_entry rows[2];
+    oc_chat_activity_init(&activity);
+    make_entry(&rows[0], CHAT_A, 1);
+    make_entry(&rows[1], CHAT_B, 0);
+    /* B1: the background job runs, a turn starts and ends: still shown. */
+    CHECK(oc_chat_activity_roster(&activity, rows, 2U, 0UL, 10UL));
+    CHECK(oc_chat_activity_state(&activity, NULL, CHAT_A) == OC_CHAT_ACTIVITY_UNIDENTIFIED);
+    CHECK(oc_chat_activity_signal(&activity, CHAT_A, "t1", OC_CHAT_RUN_SIGNAL_ACTIVE, 1UL, 11UL));
+    CHECK(oc_chat_activity_state(&activity, NULL, CHAT_A) == OC_CHAT_ACTIVITY_KNOWN);
+    CHECK(oc_chat_activity_signal(&activity, CHAT_A, "t1", OC_CHAT_RUN_SIGNAL_END, 2UL, 20UL));
+    CHECK(oc_chat_activity_running(&activity, NULL, CHAT_A));
+    CHECK(oc_chat_activity_check_due(&activity, 21UL));
+    oc_chat_activity_check_started(&activity, 21UL);
+    /* The check (after the end) still says running: kept, confirmed. */
+    CHECK(!oc_chat_activity_roster(&activity, rows, 2U, 2UL, 22UL));
+    CHECK(oc_chat_activity_state(&activity, NULL, CHAT_A) == OC_CHAT_ACTIVITY_UNIDENTIFIED);
+    CHECK(!oc_chat_activity_running(&activity, NULL, CHAT_B));
+    /* A roster requested before the end that says idle changes nothing. */
+    make_entry(&rows[0], CHAT_A, 0);
+    CHECK(!oc_chat_activity_roster(&activity, rows, 1U, 1UL, 23UL));
+    CHECK(oc_chat_activity_running(&activity, NULL, CHAT_A));
+    /* The job ends: the next roster says idle and the symbol goes. */
+    CHECK(oc_chat_activity_roster(&activity, rows, 1U, 3UL, 30UL));
+    CHECK(!oc_chat_activity_running(&activity, NULL, CHAT_A));
+    CHECK(oc_chat_activity_count(&activity) == 0U);
+
+    /* B2: a turn confirmed by a RUNNING row (the job started during the
+     * turn) hands the aggregate on as well; an abort is an end too. */
+    oc_chat_activity_init(&activity);
+    CHECK(oc_chat_activity_signal(&activity, CHAT_A, "t2", OC_CHAT_RUN_SIGNAL_ACTIVE, 1UL, 40UL));
+    make_entry(&rows[0], CHAT_A, 1);
+    CHECK(!oc_chat_activity_roster(&activity, rows, 1U, 1UL, 50UL));
+    CHECK(oc_chat_activity_signal(&activity, CHAT_A, "t2", OC_CHAT_RUN_SIGNAL_END, 2UL, 60UL));
+    CHECK(oc_chat_activity_state(&activity, NULL, CHAT_A) == OC_CHAT_ACTIVITY_UNIDENTIFIED);
+    make_entry(&rows[0], CHAT_A, 0);
+    CHECK(oc_chat_activity_roster(&activity, rows, 1U, 2UL, 61UL));
+    CHECK(!oc_chat_activity_running(&activity, NULL, CHAT_A));
+
+    /* B3: an ordinary turn the roster never counted ends as before:
+     * nothing held, no extra check. */
+    oc_chat_activity_init(&activity);
+    CHECK(oc_chat_activity_signal(&activity, CHAT_A, "t3", OC_CHAT_RUN_SIGNAL_ACTIVE, 1UL, 70UL));
+    CHECK(oc_chat_activity_signal(&activity, CHAT_A, "t3", OC_CHAT_RUN_SIGNAL_END, 2UL, 71UL));
+    CHECK(!oc_chat_activity_running(&activity, NULL, CHAT_A));
+    CHECK(!oc_chat_activity_check_wanted(&activity) && activity.held == 0UL);
+
+    /* B4: two known runs; the backed one ends first: the other one takes
+     * the aggregate, so its own end still waits for the Gateway. */
+    oc_chat_activity_init(&activity);
+    make_entry(&rows[0], CHAT_A, 1);
+    CHECK(oc_chat_activity_roster(&activity, rows, 1U, 0UL, 80UL));
+    CHECK(oc_chat_activity_signal(&activity, CHAT_A, "u1", OC_CHAT_RUN_SIGNAL_ACTIVE, 1UL, 81UL));
+    CHECK(oc_chat_activity_signal(&activity, CHAT_A, "u2", OC_CHAT_RUN_SIGNAL_ACTIVE, 2UL, 82UL));
+    CHECK(oc_chat_activity_signal(&activity, CHAT_A, "u1", OC_CHAT_RUN_SIGNAL_END, 3UL, 83UL));
+    CHECK(oc_chat_activity_state(&activity, NULL, CHAT_A) == OC_CHAT_ACTIVITY_KNOWN);
+    CHECK(oc_chat_activity_signal(&activity, CHAT_A, "u2", OC_CHAT_RUN_SIGNAL_END, 4UL, 84UL));
+    CHECK(oc_chat_activity_state(&activity, NULL, CHAT_A) == OC_CHAT_ACTIVITY_UNIDENTIFIED);
+    CHECK(activity.held == 1UL);
+
+    /* B5: foreign work never lights a chat: other chats' rows and ends,
+     * a subagent run key, and a held fact for B only. */
+    oc_chat_activity_init(&activity);
+    make_entry(&rows[0], CHAT_B, 1);
+    CHECK(oc_chat_activity_roster(&activity, rows, 1U, 0UL, 90UL));
+    CHECK(oc_chat_activity_signal(&activity, CHAT_B, "v1", OC_CHAT_RUN_SIGNAL_ACTIVE, 1UL, 91UL));
+    CHECK(oc_chat_activity_signal(&activity, CHAT_B, "v1", OC_CHAT_RUN_SIGNAL_END, 2UL, 92UL));
+    CHECK(!oc_chat_activity_signal(&activity, "agent:main:subagent:x", "s1",
+        OC_CHAT_RUN_SIGNAL_ACTIVE, 3UL, 93UL));
+    CHECK(oc_chat_activity_state(&activity, NULL, CHAT_A) == OC_CHAT_ACTIVITY_NONE);
+    CHECK(oc_chat_activity_state(&activity, NULL, CHAT_MAIN) == OC_CHAT_ACTIVITY_NONE);
+    CHECK(oc_chat_activity_state(&activity, NULL, CHAT_B) == OC_CHAT_ACTIVITY_UNIDENTIFIED);
+    /* A lost link drops the held fact too (unknown, not running). */
+    CHECK(oc_chat_activity_link_lost(&activity));
+    CHECK(oc_chat_activity_state(&activity, NULL, CHAT_B) == OC_CHAT_ACTIVITY_NONE);
+    /* A held fact the Gateway never confirms ends at the stale limit. */
+    CHECK(oc_chat_activity_roster(&activity, rows, 1U, 3UL, 100UL));
+    CHECK(oc_chat_activity_tick(&activity, 100UL + OC_CHAT_ACTIVITY_STALE_S));
+    CHECK(oc_chat_activity_state(&activity, NULL, CHAT_B) == OC_CHAT_ACTIVITY_NONE);
+    CHECK(oc_chat_activity_state(NULL, NULL, CHAT_B) == OC_CHAT_ACTIVITY_NONE);
 }
 
 /* A long tool call: no event for minutes must not end the run; the roster
@@ -482,7 +740,17 @@ static void test_gate(void)
     oc_chat_activity_gate_reset(&gate);
     CHECK(oc_chat_activity_gate_pass(&gate, CHAT_B, "r2", OC_CHAT_RUN_SIGNAL_ACTIVE, 104UL));
     CHECK(!oc_chat_activity_gate_pass(&gate, CHAT_B, "r2", OC_CHAT_RUN_SIGNAL_NONE, 200UL));
+    /* A subagent run: its start once and its end pass (roster hints only),
+     * its ongoing activity never, nothing without a run id. */
+    CHECK(oc_chat_activity_gate_pass(&gate, "agent:main:subagent:q", "r", OC_CHAT_RUN_SIGNAL_ACTIVE,
+        200UL));
     CHECK(!oc_chat_activity_gate_pass(&gate, "agent:main:subagent:q", "r", OC_CHAT_RUN_SIGNAL_ACTIVE,
+        200UL + 10UL * OC_CHAT_RUN_ACTIVITY_INTERVAL_S));
+    CHECK(oc_chat_activity_gate_pass(&gate, "agent:main:subagent:q", "r", OC_CHAT_RUN_SIGNAL_END,
+        200UL));
+    CHECK(oc_chat_activity_gate_pass(&gate, "agent:main:subagent:q", "r", OC_CHAT_RUN_SIGNAL_ACTIVE,
+        201UL));
+    CHECK(!oc_chat_activity_gate_pass(&gate, "agent:main:subagent:q", "", OC_CHAT_RUN_SIGNAL_END,
         200UL));
 }
 
@@ -670,9 +938,11 @@ int main(int argc, char **argv)
     if (argc == 2) return replay(argv[1]);
     test_decoder();
     test_roster_flag();
+    test_children();
     test_foreign_runs();
     test_stale_and_link();
     test_roster();
+    test_background_owner();
     test_silence_and_checks();
     test_own_runs();
     test_bounds();

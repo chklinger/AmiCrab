@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 
+#include "openclaw/oc_chat_config.h"
 #include "openclaw/oc_chat_outbox.h"
 #include "openclaw/oc_session_archive.h"
 #include "openclaw/oc_session_tree.h"
@@ -131,6 +132,63 @@ oc_sa_remove oc_sa_plan_remove(int view, int built_view, oc_sa_gate gate, int se
  */
 oc_session_archive_verdict oc_sa_prepare(const oc_session_roster *roster, const char *key,
     int archive, const oc_chat_outbox *outbox, oc_session_archive_target *target);
+
+/*
+ * The archive question is not modal (A-30 #29, B-W19 #42): while it is
+ * open the window keeps serving the worker, so the roster, the outbox and
+ * the gate may change before the user answers. A "yes" is therefore
+ * checked again against the state at that moment, for exactly the chat
+ * that was asked about (same key and the same sessionId).
+ */
+typedef enum oc_sa_confirmed {
+    /* Post the patch for *fresh. */
+    OC_SA_CONFIRMED_GO = 0,
+    /* The mutation gate refused now (MSG_WAIT_REQUEST for OC_SA_WAIT). */
+    OC_SA_CONFIRMED_GATE = 1,
+    /* oc_sa_prepare refused now: *verdict (oc_session_archive_message). */
+    OC_SA_CONFIRMED_REFUSED = 2,
+    /* The key now names another session (MSG_ARCHIVE_CHANGED). */
+    OC_SA_CONFIRMED_CHANGED = 3
+} oc_sa_confirmed;
+
+oc_sa_confirmed oc_sa_confirm_archive(int same_link, oc_sa_gate gate,
+    const oc_session_roster *roster, const oc_chat_outbox *outbox,
+    const oc_session_archive_target *asked, oc_session_archive_target *fresh,
+    oc_session_archive_verdict *verdict);
+/*
+ * same_link above: whether the connection is still the one the question was
+ * asked on (#29/#42 follow-up). The window keeps a copy of its connection
+ * and a counter it raises whenever the connection, the pairing or the
+ * Gateway's lists change (Use/Save, Re-pair, another Gateway); a "yes" on
+ * another link never archives, even when key and sessionId match: those
+ * come from a roster that may belong to another server. Checked first.
+ * Also refused (CHANGED): the same sessionId with another
+ * lifecycleRevision (another incarnation than the one asked about).
+ *
+ * oc_sa_same_link compares what decides the server and the identity a
+ * patch goes to and authenticates with: host, port, transport, pin,
+ * Gateway id, identity, credential and token files (not the open chat).
+ */
+int oc_sa_same_link(const oc_chat_amiga_config *asked, const oc_chat_amiga_config *now);
+
+/*
+ * 1.0.22 #120: rows the window read while the question was open without
+ * merging them into the roster (the quiet activity check reads the active
+ * list's first page but only takes facts and titles from it). 1 when a row
+ * of exactly the asked key carries another sessionId or lifecycleRevision
+ * than asked: the change is known locally, so a "yes" is refused as
+ * CHANGED before anything is posted. A row that is absent says nothing (a
+ * first page is no complete list); 0 for NULL/empty input.
+ */
+int oc_sa_asked_changed(const oc_session_archive_target *asked,
+    const oc_chat_session_entry *rows, unsigned int count);
+
+/*
+ * A SysReqHandler result of the archive question: -1 while it is still
+ * open (-2, no gadget yet), 1 for the first gadget ("Archive"), 0 for
+ * anything else (Cancel, an IDCMP end, a failure): never archived.
+ */
+int oc_sa_confirm_answer(long result);
 
 typedef struct oc_sa_patch_texts {
     /* Status while the patch runs, and when it could not be posted. */
@@ -315,6 +373,9 @@ int oc_sa_nav_loading_more(const oc_sa_nav *nav);
  * the next page once idle while one exists. */
 void oc_sa_nav_page_merged(oc_sa_nav *nav, int list_view, unsigned int *auto_more,
     int can_load_more);
+/* #123: the roster fill wants (1) the next page once idle, or a page the
+ * user just asked for makes a still waiting automatic one unneeded (0). */
+void oc_sa_nav_want_more(oc_sa_nav *nav, int wanted);
 /* AUTOMORE's page may be loaded now (on the active view; forgotten). */
 int oc_sa_nav_take_more(oc_sa_nav *nav);
 /* Another Gateway: the lists were forgotten (archive_dropped: the archive
@@ -334,6 +395,10 @@ const oc_session_archive_target *oc_sa_nav_patch_target(const oc_sa_nav *nav);
  */
 void oc_sa_nav_patch_done(oc_sa_nav *nav, oc_sidebar_lists *lists, oc_worker_outcome outcome,
     int reloaded, const char *open_key, oc_sa_patch_result *result);
+/* 1.0.22 #120: the archive question was refused because the list changed:
+ * the active list is stale and, when it is shown, read again once idle
+ * (never a new patch). Returns 1 when a reload was planned. */
+int oc_sa_nav_archive_changed(oc_sa_nav *nav, oc_sidebar_lists *lists);
 
 /* --- right button --- */
 

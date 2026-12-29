@@ -1,7 +1,9 @@
 #include <string.h>
 
 #include <dos/dos.h>
+#include <exec/execbase.h>
 #include <exec/memory.h>
+#include <exec/semaphores.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
 
@@ -9,6 +11,8 @@
 #include "openclaw/oc_update_amiga.h"
 
 #define OC_UPDATE_AMIGA_BLOCK 8192L
+
+extern struct ExecBase *SysBase;
 
 int oc_update_amiga_hash(const char *path, char hex[OC_UPDATE_SHA256_HEX], unsigned long *size)
 {
@@ -66,6 +70,23 @@ static int amiga_exists(void *user, const char *path)
     if (lock == 0) return 0;
     UnLock(lock);
     return 1;
+}
+
+/* review4 #10 (round 3): only "not found" is absent; in use, a device
+ * error or anything else cannot be told (-1). For the prefs transactions;
+ * amiga_exists stays as it is for every other caller. */
+static int amiga_probe(void *user, const char *path)
+{
+    BPTR lock;
+    LONG error;
+    (void)user;
+    lock = Lock((STRPTR)path, ACCESS_READ);
+    if (lock != 0) {
+        UnLock(lock);
+        return 1;
+    }
+    error = IoErr();
+    return error == ERROR_OBJECT_NOT_FOUND || error == ERROR_DIR_NOT_FOUND ? 0 : -1;
 }
 
 static int amiga_rename(void *user, const char *from_path, const char *to_path)
@@ -126,6 +147,115 @@ static int amiga_read_text(void *user, const char *path, char *out, size_t cap, 
     return 0;
 }
 
+static int amiga_get_bits(void *user, const char *path, unsigned long *bits)
+{
+    struct FileInfoBlock *fib;
+    BPTR lock;
+    int error;
+    (void)user;
+    lock = Lock((STRPTR)path, ACCESS_READ);
+    if (lock == 0) return (int)IoErr();
+    fib = (struct FileInfoBlock *)AllocDosObject(DOS_FIB, NULL);
+    if (fib == NULL) {
+        UnLock(lock);
+        return ERROR_NO_FREE_STORE;
+    }
+    error = Examine(lock, fib) ? 0 : (int)IoErr();
+    if (error == 0) *bits = (unsigned long)fib->fib_Protection;
+    FreeDosObject(DOS_FIB, fib);
+    UnLock(lock);
+    return error;
+}
+
+static int amiga_set_bits(void *user, const char *path, unsigned long bits)
+{
+    (void)user;
+    return SetProtection((STRPTR)path, (LONG)bits) ? 0 : (int)IoErr();
+}
+
+typedef struct prefs_semaphore_block {
+    struct SignalSemaphore semaphore;
+    char name[sizeof(OC_UPDATE_AMIGA_PREFS_LOCK)];
+} prefs_semaphore_block;
+
+/* Found or added once per program; the system list keeps it. */
+static struct SignalSemaphore *prefs_shared;
+
+/*
+ * As the token store's lock (stab/tokens4): the memory is allocated before
+ * Forbid (AllocMem may break a Forbid) and freed after Permit when another
+ * program published its semaphore first; finding and adding happen in one
+ * Forbid, so two programs never publish two semaphores of that name.
+ * AddSemaphore initialises it (V36+; older Exec fails closed: busy).
+ * Never removed, so the pointer stays valid outside Forbid.
+ */
+static struct SignalSemaphore *prefs_semaphore(void)
+{
+    struct SignalSemaphore *found;
+    prefs_semaphore_block *spare;
+    if (prefs_shared != NULL) return prefs_shared;
+    if (SysBase->LibNode.lib_Version < 36) return NULL;
+    spare = (prefs_semaphore_block *)AllocMem((ULONG)sizeof(*spare), MEMF_PUBLIC | MEMF_CLEAR);
+    if (spare != NULL) {
+        strcpy(spare->name, OC_UPDATE_AMIGA_PREFS_LOCK);
+        spare->semaphore.ss_Link.ln_Name = spare->name;
+        spare->semaphore.ss_Link.ln_Pri = 0;
+    }
+    Forbid();
+    found = FindSemaphore((STRPTR)OC_UPDATE_AMIGA_PREFS_LOCK);
+    if (found == NULL && spare != NULL) {
+        AddSemaphore(&spare->semaphore);
+        found = &spare->semaphore;
+        spare = NULL;
+    }
+    Permit();
+    if (spare != NULL) FreeMem(spare, (ULONG)sizeof(*spare));
+    /* Every task of this program finds the same one. */
+    prefs_shared = found;
+    return found;
+}
+
+static int prefs_obtain(void *user)
+{
+    struct SignalSemaphore *semaphore;
+    unsigned long waited;
+    (void)user;
+    semaphore = prefs_semaphore();
+    if (semaphore == NULL) return 0;
+    for (waited = 0UL;; waited += 5UL) {
+        if (AttemptSemaphore(semaphore)) return 1;
+        if (waited >= OC_UPDATE_AMIGA_PREFS_LOCK_TICKS) return 0;
+        Delay(5L);
+    }
+}
+
+static void prefs_release(void *user)
+{
+    (void)user;
+    if (prefs_shared != NULL) ReleaseSemaphore(prefs_shared);
+}
+
+static void prefs_settle(void *user)
+{
+    (void)user;
+    Delay(50L);
+}
+
+void oc_update_amiga_prefs_lock(oc_update_lock_ops *ops)
+{
+    ops->user = NULL;
+    ops->obtain = prefs_obtain;
+    ops->release = prefs_release;
+    ops->settle = prefs_settle;
+}
+
+void oc_update_amiga_bits_ops(oc_update_bits_ops *ops)
+{
+    ops->user = NULL;
+    ops->get = amiga_get_bits;
+    ops->set = amiga_set_bits;
+}
+
 void oc_update_amiga_ops(oc_update_ops *ops)
 {
     ops->user = NULL;
@@ -136,4 +266,5 @@ void oc_update_amiga_ops(oc_update_ops *ops)
     ops->protect = amiga_protect;
     ops->write_text = amiga_write_text;
     ops->read_text = amiga_read_text;
+    ops->probe = amiga_probe;
 }
