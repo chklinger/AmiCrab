@@ -71,7 +71,11 @@ release; nothing is published under a version whose checks did not all pass.
    into a drawer whose name contains a space and with `Install-AmiCrab`;
    start AmiCrab from its icon; open the guide from **Project → About
    AmiCrab … → Open guide …** in English and German; update an existing
-   installation; run `Uninstall-AmiCrab`.
+   installation; run `Uninstall-AmiCrab`. **Mandatory:** the clean new
+   installation (chat and node each paired for the first time, both
+   connections and their reconnection after a restart) and the update
+   with existing pairings, as in TESTING.md, *Mandatory before every
+   release*. Without both results there is no release.
 6. **No personal data.** Search the staged package and the strings of all
    binaries for addresses, host names, user names, tokens and device ids.
    The package must never contain `OpenClaw.identity`, `*.credentials`,

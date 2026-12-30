@@ -30,6 +30,10 @@
 #define oc_amiga_socket_receive_wait oc_upd_socket_receive_wait
 #define oc_amiga_socket_close oc_upd_socket_close
 #define oc_amiga_socket_clock_ms oc_upd_socket_clock_ms
+/* #128: only this copy keeps AmiSSL and its context for one fetch. */
+#define OC_SOCKET_TLS_KEEP 1
+#define oc_amiga_tls_keep_init oc_upd_tls_keep_init
+#define oc_amiga_tls_keep_close oc_upd_tls_keep_close
 
 #include "openclaw/oc_socket_amiga.h"
 

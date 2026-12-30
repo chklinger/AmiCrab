@@ -20,6 +20,14 @@ Unpack the source drawer and read docs/BUILDING.md. On the build host,
 make test runs the portable tests; make amiga builds the 68k programs
 with vbcc, the AmigaOS 3.2 NDK and the AmiSSL 5.27 SDK.
 
+Changes in 1.0.26
+-----------------
+The masked Gateway token field now keeps all characters as you type.
+On a fresh installation, the optional node now submits its first
+pairing request even if chat is already connected. Existing pairings
+are preserved. GitHub updates can reuse verified connections between
+the update check and the download, reducing repeated TLS setup.
+
 Changes in 1.0.25
 -----------------
 Both guides, English and German, now have their own chapters for

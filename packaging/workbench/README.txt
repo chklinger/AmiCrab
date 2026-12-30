@@ -22,6 +22,14 @@ In either guide, choose a chapter from the contents:
   4e Screenshots
   4f The Gateway terminal
 
+Changes in 1.0.26
+-----------------
+The masked Gateway token field now keeps all characters as you type.
+On a fresh installation, the optional node now submits its first
+pairing request even if chat is already connected. Existing pairings
+are preserved. GitHub updates can reuse verified connections between
+the update check and the download, reducing repeated TLS setup.
+
 Changes in 1.0.25
 -----------------
 Both guides, English and German, now have their own chapters for

@@ -37,7 +37,12 @@ struct oc_app_update {
     struct MsgPort *restart_port;
     /* 1.0.20 (B-W3): an installed update waits here for its restart. */
     oc_update_restart_gate restart;
+    /* #128 1.0.25+4: what starts once a released hold has ended. */
+    int pending;
+    int pending_manual;
 };
+
+enum { PENDING_NONE = 0, PENDING_CHECK = 1, PENDING_INSTALL = 2 };
 
 static void release_port(oc_app_update *update);
 static void restart_step(oc_app_update *update);
@@ -187,10 +192,30 @@ oc_app_update *oc_app_update_new(const oc_app_update_host *host, const char *ins
     return update;
 }
 
+/* #128 1.0.25+4: the held connections go unless the offer is on the
+ * screen (Later, Ignore, its window closed, Options, an info, a failed
+ * open): the worker closes them in its own task; nothing waits. */
+static void hold_follow(oc_app_update *update)
+{
+    if (!update->ready || !oc_update_amiga_holding(&update->job) || update->req.kind == OC_UPDATE_REQ_OFFER) return;
+    oc_update_amiga_release(&update->job);
+    log_line(update, "HOLD", "released", NULL);
+}
+
 static void start_check(oc_app_update *update, int manual)
 {
     if (!update->ready) return;
     if (!oc_update_amiga_idle(&update->job)) {
+        if (update->job.holding) {
+            /* A held offer: let it go, check fresh once it has ended. */
+            if (oc_update_amiga_holding(&update->job)) {
+                oc_update_amiga_release(&update->job);
+                log_line(update, "HOLD", "released", "check");
+            }
+            update->pending = PENDING_CHECK;
+            update->pending_manual = manual;
+            update->offer_valid = 0;
+        }
         if (manual) status(update, oc_text(MSG_UPDATE_CHECKING));
         return;
     }
@@ -327,6 +352,7 @@ static void check_done(oc_app_update *update, oc_update_amiga_work *work)
         update->offer = work->offer;
         update->offer_valid = 1;
         log_line(update, "CHECKED", "OFFER", full);
+        if (oc_update_amiga_holding(&update->job)) log_number(update, "HOLD", (unsigned long)work->timing.hold, NULL);
         open_offer(update);
         return;
     }
@@ -456,12 +482,23 @@ static void begin_install(oc_app_update *update)
         return;
     }
     oc_update_req_close(&update->req);
-    if (!oc_update_amiga_start_install(&update->job, &update->prefs, &update->running, update->install_dir,
+    if (oc_update_amiga_continue_install(&update->job, &update->prefs, &update->running, update->install_dir,
+            &update->offer)) {
+        /* #128 1.0.25+4: the same worker, on the connections it holds. */
+        log_line(update, "CONSENT", "update", "held");
+    } else if (update->job.holding) {
+        /* The hold is just ending (or the source changed): fresh, once
+         * the worker has closed everything. */
+        oc_update_amiga_release(&update->job);
+        update->pending = PENDING_INSTALL;
+        log_line(update, "CONSENT", "update", "pending");
+    } else if (!oc_update_amiga_start_install(&update->job, &update->prefs, &update->running, update->install_dir,
             &update->offer)) {
         status(update, oc_text(MSG_UPDATE_ERR_MEMORY));
         return;
+    } else {
+        log_line(update, "CONSENT", "update", NULL);
     }
-    log_line(update, "CONSENT", "update", NULL);
     update->shown_step = 0U;
     update->shown_bytes = 0UL;
     version_line(version, sizeof(version), &update->offer.version);
@@ -541,7 +578,16 @@ static void window_answer(oc_app_update *update, oc_update_req_action action)
         break;
     case OC_UPDATE_REQ_PROGRESS:
         if (action == OC_UPDATE_REQ_ACTION_CANCEL) {
-            oc_update_amiga_cancel(&update->job);
+            if (update->pending == PENDING_INSTALL) {
+                /* Not started yet: nothing was fetched or changed. */
+                update->pending = PENDING_NONE;
+                (void)oc_text_format(text, sizeof(text), MSG_UPDATE_INSTALL_FAILED,
+                    oc_text(MSG_UPDATE_ERR_CANCELLED), NULL);
+                status(update, text);
+                open_info(update, text, NULL);
+            } else {
+                oc_update_amiga_cancel(&update->job);
+            }
             log_line(update, "CANCEL", NULL, NULL);
         }
         break;
@@ -567,6 +613,26 @@ ULONG oc_app_update_sigmask(const oc_app_update *update)
     return oc_update_amiga_sigmask(&update->job) | oc_update_req_sigmask(&update->req);
 }
 
+/* #128 1.0.25+4: a check or an install asked for while a hold ended. */
+static void run_pending(oc_app_update *update)
+{
+    int pending;
+    if (update->pending == PENDING_NONE || !oc_update_amiga_idle(&update->job)) return;
+    pending = update->pending;
+    update->pending = PENDING_NONE;
+    if (pending == PENDING_CHECK) {
+        start_check(update, update->pending_manual);
+        return;
+    }
+    if (!update->offer_valid || !oc_update_amiga_start_install(&update->job, &update->prefs, &update->running,
+            update->install_dir, &update->offer)) {
+        oc_update_req_close(&update->req);
+        status(update, oc_text(MSG_UPDATE_ERR_MEMORY));
+        return;
+    }
+    log_line(update, "CONSENT", "update", NULL);
+}
+
 void oc_app_update_handle(oc_app_update *update, ULONG signals)
 {
     ULONG req_signal;
@@ -585,6 +651,8 @@ void oc_app_update_handle(oc_app_update *update, ULONG signals)
             show_progress(update);
         }
     }
+    hold_follow(update);
+    run_pending(update);
 }
 
 /* B-W9: a menu choice is never answered with nothing (oc_update_menu_gate). */
@@ -614,6 +682,7 @@ void oc_app_update_menu_check(oc_app_update *update)
     if (!menu_allowed(update, 1)) return;
     oc_update_req_close(&update->req);
     start_check(update, 1);
+    hold_follow(update);
 }
 
 void oc_app_update_menu_options(oc_app_update *update)
@@ -631,6 +700,7 @@ void oc_app_update_menu_options(oc_app_update *update)
         log_line(update, "WINDOW", "options-failed", NULL);
         status(update, oc_text(MSG_UPDATE_OPTIONS_FAILED));
     }
+    hold_follow(update);
 }
 
 int oc_app_update_wants_quit(const oc_app_update *update)

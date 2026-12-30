@@ -451,11 +451,15 @@ static ULONG token_edit_hook(struct Hook *hook, struct SGWork *work, ULONG *mess
     case EO_ENTER: op = OC_SECRET_FIELD_KEEP; break;
     default: op = OC_SECRET_FIELD_OTHER; break;
     }
-    /* Text that reached the gadget past this hook is taken over first. */
+    /* Text that reached the gadget past this hook is taken over first. The
+     * gadget's text before this edit is StringInfo->Buffer: PrevBuffer is
+     * Intuition's undo copy (the text when the gadget became active) and
+     * stays so for the whole activation, so every second key read as a
+     * cleared field and wiped the token (#129). */
     synced = 0;
-    if (work->PrevBuffer != NULL)
+    if (work->StringInfo->Buffer != NULL)
         synced = oc_secret_field_sync(prefs->token_text, sizeof(prefs->token_text),
-            (const char *)work->PrevBuffer);
+            (const char *)work->StringInfo->Buffer);
     if (synced == 2) {
         /* Not to be told apart: the token was wiped, so is the field (and
          * whatever this edit would have put into it). */

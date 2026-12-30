@@ -221,6 +221,152 @@ static void test_response(void)
 
 /* #53: the request's phases each have a budget, the handshake the long
  * one, and the deadline holds across the wrap of the 32-bit tick clock. */
+/* #128: keep-alive for a redirect to the same host (QA only). */
+static void test_keep_alive(void)
+{
+    static oc_update_response r;
+    oc_update_url url;
+    oc_update_url other;
+    char request[OC_UPDATE_REQUEST_MAX];
+    sink_state s;
+    int bytewise;
+    (void)oc_update_url_parse("https://github.com/x", &url);
+    expect_true(oc_update_request_ex(request, sizeof(request), &url, "AmiCrab/1.0.25", 1) &&
+        strstr(request, "\r\nConnection: keep-alive\r\n\r\n") != NULL && strstr(request, "close") == NULL,
+        "keep-alive request");
+    expect_true(oc_update_request_ex(request, sizeof(request), &url, "AmiCrab/1.0.25", 0) &&
+        strstr(request, "\r\nConnection: close\r\n\r\n") != NULL, "default request unchanged");
+
+    for (bytewise = 0; bytewise < 2; bytewise++) {
+        /* A 302 with a body, then the next answer's first bytes are not read. */
+        memset(&s, 0, sizeof(s));
+        oc_update_response_init(&r, 100UL, sink, &s);
+        r.drain_redirect = 1;
+        expect_true(feed_all(&r, "HTTP/1.1 302 Found\r\nLocation: /y\r\nContent-Length: 12\r\n\r\nredirect 123", bytewise) ==
+            OC_UPDATE_HTTP_REDIRECT && s.length == 0U && oc_update_response_reusable(&r) &&
+            strcmp(r.location, "/y") == 0, "drained redirect body, never to the sink");
+        memset(&s, 0, sizeof(s));
+        oc_update_response_init(&r, 100UL, sink, &s);
+        r.drain_redirect = 1;
+        expect_true(feed_all(&r, "HTTP/1.1 302 Found\r\nLocation: /y\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n",
+            bytewise) == OC_UPDATE_HTTP_REDIRECT && s.length == 0U && oc_update_response_reusable(&r), "chunked redirect");
+    }
+    oc_update_response_init(&r, 100UL, sink, &s);
+    r.drain_redirect = 1;
+    expect_true(feed_all(&r, "HTTP/1.1 302 Found\r\nLocation: /y\r\nContent-Length: 0\r\n\r\n", 0) ==
+        OC_UPDATE_HTTP_REDIRECT && oc_update_response_reusable(&r), "empty redirect body: reusable");
+    oc_update_response_init(&r, 100UL, sink, &s);
+    r.drain_redirect = 1;
+    expect_true(feed_all(&r, "HTTP/1.1 302 Found\r\nLocation: /y\r\nConnection: keep-alive, Close\r\nContent-Length: 0\r\n\r\n", 0) ==
+        OC_UPDATE_HTTP_REDIRECT && !oc_update_response_reusable(&r), "Connection: close: not reused");
+    oc_update_response_init(&r, 100UL, sink, &s);
+    r.drain_redirect = 1;
+    expect_true(feed_all(&r, "HTTP/1.0 302 Found\r\nLocation: /y\r\nContent-Length: 0\r\n\r\n", 0) ==
+        OC_UPDATE_HTTP_REDIRECT && !oc_update_response_reusable(&r), "HTTP/1.0: not reused");
+    oc_update_response_init(&r, 100UL, sink, &s);
+    r.drain_redirect = 1;
+    expect_true(feed_all(&r, "HTTP/1.1 302 Found\r\nLocation: /y\r\n\r\nbody until close", 0) ==
+        OC_UPDATE_HTTP_REDIRECT && !oc_update_response_reusable(&r), "unframed redirect: as before, not reused");
+    oc_update_response_init(&r, 100UL, sink, &s);
+    r.drain_redirect = 1;
+    expect_true(feed_all(&r, "HTTP/1.1 302 Found\r\nLocation: /y\r\nContent-Length: 10\r\n\r\nabc", 0) ==
+        OC_UPDATE_HTTP_MORE && oc_update_response_finish(&r) == OC_UPDATE_HTTP_REDIRECT &&
+        !oc_update_response_reusable(&r), "cut-short redirect body: redirect, not reused");
+    oc_update_response_init(&r, 100UL, sink, &s);
+    r.drain_redirect = 1;
+    expect_true(feed_all(&r, "HTTP/1.1 302 Found\r\nLocation: /y\r\nContent-Length: 70000\r\n\r\n", 0) ==
+        OC_UPDATE_HTTP_REDIRECT && !oc_update_response_reusable(&r), "large redirect body: not drained");
+    oc_update_response_init(&r, 100UL, sink, &s);
+    r.drain_redirect = 1;
+    expect_true(feed_all(&r, "HTTP/1.1 302 Found\r\nLocation: /y\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n", 0) ==
+        OC_UPDATE_HTTP_MALFORMED, "malformed redirect body refused");
+    memset(&s, 0, sizeof(s));
+    oc_update_response_init(&r, 100UL, sink, &s);
+    r.drain_redirect = 1;
+    expect_true(feed_all(&r, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", 0) == OC_UPDATE_HTTP_DONE &&
+        s.length == 5U && !oc_update_response_reusable(&r), "200 unchanged with drain");
+    oc_update_response_init(&r, 100UL, sink, &s);
+    expect_true(feed_all(&r, "HTTP/1.1 302 Found\r\nLocation: /y\r\nContent-Length: 12\r\n\r\n", 0) ==
+        OC_UPDATE_HTTP_REDIRECT && !oc_update_response_reusable(&r), "without drain: as 1.0.25");
+
+    (void)oc_update_url_parse("https://github.com/a", &url);
+    (void)oc_update_url_parse("https://github.com/b", &other);
+    expect_true(oc_update_same_origin(&url, &other), "same origin");
+    (void)oc_update_url_parse("https://release-assets.githubusercontent.com/b", &other);
+    expect_true(!oc_update_same_origin(&url, &other), "other host");
+    (void)oc_update_url_parse("http://github.com/b", &other);
+    expect_true(!oc_update_same_origin(&url, &other), "other scheme");
+    (void)oc_update_url_parse("https://github.com:444/b", &other);
+    expect_true(!oc_update_same_origin(&url, &other), "other port");
+    expect_true(!oc_update_same_origin(NULL, &other), "no url");
+}
+
+/* #128 1.0.25+4: a connection held after a complete 200 only when the
+ * answer was framed and read exactly to its end. */
+static void test_keep_after_done(void)
+{
+    static oc_update_response r;
+    sink_state s;
+    int bytewise;
+    for (bytewise = 0; bytewise < 2; bytewise++) {
+        memset(&s, 0, sizeof(s));
+        oc_update_response_init(&r, 100UL, sink, &s);
+        r.drain_redirect = 1;
+        expect_true(feed_all(&r, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", bytewise) == OC_UPDATE_HTTP_DONE &&
+            s.length == 5U && oc_update_response_reusable_done(&r) && !oc_update_response_reusable(&r),
+            "framed 200: may be held");
+        memset(&s, 0, sizeof(s));
+        oc_update_response_init(&r, 100UL, sink, &s);
+        expect_true(feed_all(&r, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+            bytewise) == OC_UPDATE_HTTP_DONE && s.length == 5U && oc_update_response_reusable_done(&r),
+            "chunked 200 to its end: may be held");
+    }
+    memset(&s, 0, sizeof(s));
+    oc_update_response_init(&r, 100UL, sink, &s);
+    expect_true(feed_all(&r, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhelloEXTRA", 0) == OC_UPDATE_HTTP_DONE &&
+        s.length == 5U && r.excess && !oc_update_response_reusable_done(&r),
+        "bytes past Content-Length: never given to the sink, not held");
+    memset(&s, 0, sizeof(s));
+    oc_update_response_init(&r, 100UL, sink, &s);
+    expect_true(feed_all(&r, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\nX", 0) ==
+        OC_UPDATE_HTTP_DONE && s.length == 5U && !oc_update_response_reusable_done(&r),
+        "bytes past the last chunk: not held");
+    oc_update_response_init(&r, 100UL, sink, &s);
+    expect_true(feed_all(&r, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok", 0) ==
+        OC_UPDATE_HTTP_DONE && !oc_update_response_reusable_done(&r), "Connection: close: not held");
+    oc_update_response_init(&r, 100UL, sink, &s);
+    expect_true(feed_all(&r, "HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok", 0) == OC_UPDATE_HTTP_DONE &&
+        !oc_update_response_reusable_done(&r), "HTTP/1.0: not held");
+    oc_update_response_init(&r, 100UL, sink, &s);
+    expect_true(feed_all(&r, "HTTP/1.1 200 OK\r\n\r\nuntil close", 0) == OC_UPDATE_HTTP_MORE &&
+        oc_update_response_finish(&r) == OC_UPDATE_HTTP_DONE && !oc_update_response_reusable_done(&r),
+        "answer ended by the close: not held");
+    oc_update_response_init(&r, 100UL, sink, &s);
+    expect_true(feed_all(&r, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhel", 0) == OC_UPDATE_HTTP_MORE &&
+        !oc_update_response_reusable_done(&r), "body not complete: not held");
+    oc_update_response_init(&r, 100UL, sink, &s);
+    expect_true(feed_all(&r, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n", 0) == OC_UPDATE_HTTP_REFUSED &&
+        !oc_update_response_reusable_done(&r), "refused answer: not held");
+    oc_update_response_init(&r, 100UL, sink, &s);
+    r.drain_redirect = 1;
+    expect_true(feed_all(&r, "HTTP/1.1 302 Found\r\nLocation: /y\r\nContent-Length: 0\r\n\r\n", 0) ==
+        OC_UPDATE_HTTP_REDIRECT && !oc_update_response_reusable_done(&r), "a redirect is no complete 200");
+    /* A redirect with bytes past its framed end: not reused either (+4). */
+    oc_update_response_init(&r, 100UL, sink, &s);
+    r.drain_redirect = 1;
+    expect_true(feed_all(&r, "HTTP/1.1 302 Found\r\nLocation: /y\r\nContent-Length: 0\r\n\r\nHTTP/1.1", 0) ==
+        OC_UPDATE_HTTP_REDIRECT && !oc_update_response_reusable(&r), "empty redirect, bytes after it: not reused");
+    oc_update_response_init(&r, 100UL, sink, &s);
+    r.drain_redirect = 1;
+    expect_true(feed_all(&r, "HTTP/1.1 302 Found\r\nLocation: /y\r\nContent-Length: 3\r\n\r\nabcdef", 0) ==
+        OC_UPDATE_HTTP_REDIRECT && !oc_update_response_reusable(&r), "redirect body, bytes after it: not reused");
+    oc_update_response_init(&r, 100UL, sink, &s);
+    r.drain_redirect = 1;
+    expect_true(feed_all(&r, "HTTP/1.1 302 Found\r\nLocation: /y\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nZ", 0) ==
+        OC_UPDATE_HTTP_REDIRECT && !oc_update_response_reusable(&r), "chunked redirect, bytes after it: not reused");
+    expect_true(!oc_update_response_reusable_done(NULL), "no response");
+}
+
 static void test_deadlines(void)
 {
     expect_true(OC_UPDATE_TLS_TICKS >= 3UL * OC_UPDATE_CONNECT_TICKS, "the handshake has the long budget");
@@ -238,6 +384,8 @@ static void test_deadlines(void)
 
 int main(void)
 {
+    test_keep_alive();
+    test_keep_after_done();
     test_deadlines();
     test_url();
     test_drawer();

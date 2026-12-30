@@ -100,6 +100,11 @@ int oc_update_deadline_passed(unsigned long now, unsigned long deadline);
 
 /* The request (credential-free, see above); 0 when it does not fit. */
 int oc_update_request(char *out, size_t capacity, const oc_update_url *url, const char *user_agent);
+/* The same; keep_alive 1 asks for "Connection: keep-alive" instead of
+ * "close" (#128, QA only: a redirect to the same host on the same,
+ * already verified connection). */
+int oc_update_request_ex(char *out, size_t capacity, const oc_update_url *url, const char *user_agent,
+    int keep_alive);
 
 typedef enum oc_update_http_status {
     OC_UPDATE_HTTP_MORE = 0,
@@ -130,7 +135,30 @@ typedef struct oc_update_response {
     unsigned long chunk_left;
     char chunk_line[24];
     size_t chunk_line_length;
+    /* #128 keep-alive (QA only): the caller sets drain_redirect before
+     * the first feed; a redirect's body (only with Content-Length or
+     * chunked, at most OC_UPDATE_REDIRECT_BODY_MAX) is then read and
+     * dropped (never given to the sink) before REDIRECT, so the
+     * connection is at the start of the next answer. */
+    int drain_redirect;
+    int redirect_pending;
+    int http11;            /* the status line said HTTP/1.1 */
+    int connection_close;  /* a Connection header named "close" */
+    int excess;            /* #128 1.0.25+4: bytes past the framed end of the answer came */
 } oc_update_response;
+
+#define OC_UPDATE_REDIRECT_BODY_MAX 65536UL
+
+/* #128: 1 when the connection may carry the next request: HTTP/1.1, no
+ * "Connection: close", the redirect's body read to its end. */
+int oc_update_response_reusable(const oc_update_response *response);
+/* #128 1.0.25+4: 1 when the connection may carry a later request after a
+ * complete 200: HTTP/1.1, no "Connection: close", the body framed by
+ * Content-Length or chunked and read exactly to its end, nothing past it
+ * (an answer ended by the server closing the line never is). */
+int oc_update_response_reusable_done(const oc_update_response *response);
+/* #128: same scheme, host and port (the connection's verified peer). */
+int oc_update_same_origin(const oc_update_url *a, const oc_update_url *b);
 
 void oc_update_response_init(oc_update_response *response, unsigned long limit, oc_update_sink sink,
     void *sink_user);

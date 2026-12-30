@@ -37,13 +37,39 @@ static struct Library host_library;
 
 /* Only the TLS handshake tests open a library (amisslmaster); the others
  * set their socket up by hand. */
+/* #128: what was opened and closed, for the kept TLS state. */
+static struct {
+    unsigned long socket_opens;
+    unsigned long master_opens;
+    unsigned long closes;
+    unsigned long amissl_opens;
+    unsigned long amissl_closes;
+    unsigned long ctx_new;
+    unsigned long ctx_free;
+    unsigned long ca_loads;
+    unsigned long ssl_new;
+    unsigned long ssl_free;
+    unsigned long sni;
+    unsigned long host_checks;
+    int verify_mode;
+    long cache_mode;
+    unsigned long cache_mode_calls;
+    char last_sni[64];
+    char last_host[64];
+    int reused;          /* SSL_session_reused answers this */
+    long verify_result;  /* SSL_get_verify_result answers this */
+    int ca_fails;        /* SSL_CTX_set_default_verify_paths fails */
+} lib;
+
 struct Library *OpenLibrary(const char *name, unsigned long version)
 {
-    (void)name; (void)version;
+    (void)version;
+    if (strcmp(name, "bsdsocket.library") == 0) lib.socket_opens++;
+    else lib.master_opens++;
     return &host_library;
 }
 
-void CloseLibrary(struct Library *library) { (void)library; }
+void CloseLibrary(struct Library *library) { (void)library; lib.closes++; }
 
 ULONG SetSignal(ULONG new_signals, ULONG mask)
 {
@@ -137,10 +163,11 @@ long OpenAmiSSLTags(long version, ...)
         else (void)va_arg(tags, long);
     }
     va_end(tags);
+    lib.amissl_opens++;
     return 0L;
 }
 
-void CloseAmiSSL(void) {}
+void CloseAmiSSL(void) { lib.amissl_closes++; }
 
 /* --- A "TLS session" that writes plainly, non-blocking like AmiSSL ------- */
 
@@ -160,22 +187,63 @@ struct host_ssl {
 
 static SSL host_session;
 static int host_context;
+/* #128: the CA store holds host_store_objects once loaded, which takes host_ca_ms. */
+static int host_store_objects = 0;
+static unsigned int host_ca_ms = 0U;
 
 const SSL_METHOD *TLS_client_method(void) { return NULL; }
-SSL_CTX *SSL_CTX_new(const SSL_METHOD *method) { (void)method; return (SSL_CTX *)(void *)&host_context; }
-void SSL_CTX_free(SSL_CTX *context) { (void)context; }
+SSL_CTX *SSL_CTX_new(const SSL_METHOD *method)
+{
+    (void)method;
+    lib.ctx_new++;
+    return (SSL_CTX *)(void *)&host_context;
+}
+void SSL_CTX_free(SSL_CTX *context) { (void)context; lib.ctx_free++; }
 void SSL_CTX_set_verify(SSL_CTX *context, int mode, void *callback)
 {
-    (void)context; (void)mode; (void)callback;
+    (void)context; (void)callback;
+    lib.verify_mode = mode;
 }
-int SSL_CTX_set_default_verify_paths(SSL_CTX *context) { (void)context; return 1; }
+long SSL_CTX_set_session_cache_mode(SSL_CTX *context, long mode)
+{
+    (void)context;
+    lib.cache_mode = mode;
+    lib.cache_mode_calls++;
+    return SSL_SESS_CACHE_CLIENT;
+}
+int SSL_CTX_set_default_verify_paths(SSL_CTX *context)
+{
+    (void)context;
+    lib.ca_loads++;
+    if (lib.ca_fails) return 0;
+    if (host_ca_ms != 0U) usleep((useconds_t)host_ca_ms * 1000U);
+    host_store_objects = 140;
+    return 1;
+}
 int SSL_CTX_set_min_proto_version(SSL_CTX *context, int version)
 {
     (void)context; (void)version;
     return 1;
 }
-SSL *SSL_new(SSL_CTX *context) { (void)context; return &host_session; }
-void SSL_free(SSL *session) { (void)session; }
+/* #128: a CA store and the names of a TLS 1.3 session. */
+static int host_store;
+static int host_cipher;
+X509_STORE *SSL_CTX_get_cert_store(const SSL_CTX *context) { (void)context; return (X509_STORE *)(void *)&host_store; }
+STACK_OF(X509_OBJECT) *X509_STORE_get0_objects(X509_STORE *store)
+{
+    return (STACK_OF(X509_OBJECT) *)(void *)store;
+}
+int OPENSSL_sk_num(const OPENSSL_STACK *stack) { (void)stack; return host_store_objects; }
+int SSL_session_reused(const SSL *session) { (void)session; return lib.reused; }
+const char *SSL_get_version(const SSL *session) { (void)session; return "TLSv1.3"; }
+const SSL_CIPHER *SSL_get_current_cipher(const SSL *session)
+{
+    (void)session;
+    return (const SSL_CIPHER *)(const void *)&host_cipher;
+}
+const char *SSL_CIPHER_get_name(const SSL_CIPHER *cipher) { (void)cipher; return "TLS_AES_128_GCM_SHA256"; }
+SSL *SSL_new(SSL_CTX *context) { (void)context; lib.ssl_new++; return &host_session; }
+void SSL_free(SSL *session) { (void)session; lib.ssl_free++; }
 int SSL_set_fd(SSL *session, int descriptor)
 {
     session->descriptor = descriptor;
@@ -183,12 +251,16 @@ int SSL_set_fd(SSL *session, int descriptor)
 }
 int SSL_set_tlsext_host_name(SSL *session, const char *host_name)
 {
-    (void)session; (void)host_name;
+    (void)session;
+    lib.sni++;
+    snprintf(lib.last_sni, sizeof(lib.last_sni), "%s", host_name);
     return 1;
 }
 int SSL_set1_host(SSL *session, const char *host_name)
 {
-    (void)session; (void)host_name;
+    (void)session;
+    lib.host_checks++;
+    snprintf(lib.last_host, sizeof(lib.last_host), "%s", host_name);
     return 1;
 }
 int SSL_connect(SSL *session)
@@ -245,7 +317,7 @@ int SSL_get_error(const SSL *session, int result)
     return session->last_error;
 }
 int SSL_shutdown(SSL *session) { (void)session; return 0; }
-long SSL_get_verify_result(const SSL *session) { (void)session; return X509_V_OK; }
+long SSL_get_verify_result(const SSL *session) { (void)session; return lib.verify_result; }
 X509 *SSL_get1_peer_certificate(const SSL *session) { (void)session; return NULL; }
 void X509_free(X509 *certificate) { (void)certificate; }
 const EVP_MD *EVP_sha256(void) { return NULL; }
@@ -259,6 +331,8 @@ int X509_digest(const X509 *certificate, const EVP_MD *type, unsigned char *dige
 /* --- Fixture: a socket pair whose far end never reads --------------------- */
 
 extern struct Library *SocketBase;
+extern struct Library *AmiSSLMasterBase;
+extern struct Library *AmiSSLBase;
 
 static int pair[2] = { -1, -1 };
 static unsigned char stream_storage[512];
@@ -539,6 +613,37 @@ static void test_handshake_slow_cpu(void)
     handshake_done(&socket_state);
 }
 
+/* #128: the handshake's phases when measured, nothing when not. */
+static void test_handshake_times(void)
+{
+    oc_amiga_socket socket_state;
+    oc_socket_tls_times times;
+    handshake_fixture(&socket_state, 6UL);
+    host_session.handshake_bytes = 6UL;
+    host_session.cpu_ms = 100U;
+    host_ca_ms = 200U;
+    memset(&times, 0x55, sizeof(times));
+    socket_state.tls_times = &times;
+    expect_true(oc_amiga_socket_enable_tls_verified(&socket_state, "example.org", NULL, NULL) == OC_SOCKET_OK,
+        "times: handshake succeeds");
+    expect_true(times.ca_ms >= 180UL && times.ca_ms < 1000UL, "times: the CA store's load measured");
+    expect_true(times.hs_cpu_ms >= 500UL, "times: SSL_connect's CPU time measured");
+    expect_true(times.hs_ms >= times.hs_cpu_ms && times.hs_ms >= times.hs_wait_ms, "times: parts within the whole");
+    expect_true(times.rounds >= 6UL && times.rounds <= 8UL, "times: rounds counted");
+    expect_true(times.store_ca == 140L && times.store_end == 140L, "times: CA store size");
+    expect_true(strcmp(times.version, "TLSv1.3") == 0 && strcmp(times.cipher, "TLS_AES_128_GCM_SHA256") == 0 &&
+        times.reused == 0, "times: protocol and cipher names");
+    handshake_done(&socket_state);
+    host_ca_ms = 0U;
+
+    handshake_fixture(&socket_state, 6UL);
+    host_session.handshake_bytes = 6UL;
+    expect_true(socket_state.tls_times == NULL, "times: off unless asked for");
+    expect_true(oc_amiga_socket_enable_tls_verified(&socket_state, "example.org", NULL, NULL) == OC_SOCKET_OK,
+        "times: unmeasured handshake succeeds as before");
+    handshake_done(&socket_state);
+}
+
 /* A silent peer: given up after the wait limit on the clock. */
 static void test_handshake_silent_peer(void)
 {
@@ -598,15 +703,152 @@ static void test_resolve_cancel(void)
     pair_close();
 }
 
+
+/* --- #128: AmiSSL and one verified context kept for one fetch ----------- */
+
+/* A connection of the keep's scope: opened by the layer (the library comes
+ * from the keep), then its socket swapped for our pair's end. */
+static void keep_connection(oc_amiga_socket *socket_state, oc_amiga_tls_keep *keep, oc_socket_tls_times *times)
+{
+    pair_open(0);
+    memset(&host, 0, sizeof(host));
+    memset(&host_session, 0, sizeof(host_session));
+    oc_amiga_socket_init(socket_state);
+    socket_state->tls_keep = keep;
+    socket_state->tls_times = times;
+    expect_true(oc_amiga_socket_open(socket_state) == OC_SOCKET_OK, "keep: socket opens");
+    (void)close((int)socket_state->descriptor);
+    socket_state->descriptor = pair[0];
+    expect_true(write(pair[1], "\x16\x16\x16\x16", 4U) == 4, "keep: peer sends handshake bytes");
+    host_session.handshake_bytes = 4UL;
+}
+
+static void keep_connection_done(oc_amiga_socket *socket_state)
+{
+    oc_amiga_socket_close(socket_state);
+    expect_true(fcntl(pair[0], F_GETFL, 0) < 0, "keep: the connection's own socket closed");
+    pair[0] = -1;
+    pair_close();
+}
+
+static void test_tls_keep(void)
+{
+    oc_amiga_tls_keep keep;
+    oc_amiga_socket socket_state;
+    oc_socket_tls_times times;
+    memset(&lib, 0, sizeof(lib));
+    lib.verify_result = X509_V_OK;
+    SocketBase = NULL;
+    AmiSSLMasterBase = NULL;
+    oc_amiga_tls_keep_init(&keep);
+
+    /* 1: github.com, everything made once. */
+    keep_connection(&socket_state, &keep, &times);
+    expect_true(lib.socket_opens == 1UL && keep.library_open && SocketBase != NULL, "keep: library opened once");
+    expect_true(oc_amiga_socket_enable_tls_verified(&socket_state, "github.com", NULL, NULL) == OC_SOCKET_OK,
+        "keep: first handshake succeeds");
+    expect_true(lib.amissl_opens == 1UL && lib.ctx_new == 1UL && lib.ca_loads == 1UL && keep.contexts == 1UL,
+        "keep: AmiSSL, context and CA store made for the first connection");
+    expect_true(lib.verify_mode == SSL_VERIFY_PEER, "keep: the kept context verifies the peer");
+    expect_true(lib.cache_mode_calls == 1UL && lib.cache_mode == SSL_SESS_CACHE_OFF, "keep: no session cache");
+    expect_true(lib.ssl_new == 1UL && lib.sni == 1UL && lib.host_checks == 1UL &&
+        strcmp(lib.last_host, "github.com") == 0 && strcmp(lib.last_sni, "github.com") == 0,
+        "keep: own SSL, SNI and host name check");
+    expect_true(times.kept == 0 && times.store_ca == 140L, "keep: first connection not marked kept");
+    keep_connection_done(&socket_state);
+    expect_true(lib.closes == 0UL && lib.amissl_closes == 0UL && lib.ctx_free == 0UL && lib.ssl_free == 1UL &&
+        SocketBase != NULL && AmiSSLMasterBase != NULL, "keep: closing a connection keeps library, AmiSSL, context");
+
+    /* 2: another host on the same keep: a fresh SSL and full handshake. */
+    keep_connection(&socket_state, &keep, &times);
+    expect_true(lib.socket_opens == 1UL, "keep: library not opened again");
+    expect_true(oc_amiga_socket_enable_tls_verified(&socket_state, "release-assets.githubusercontent.com", NULL,
+        NULL) == OC_SOCKET_OK, "keep: second host's handshake succeeds");
+    expect_true(lib.amissl_opens == 1UL && lib.ctx_new == 1UL && lib.ca_loads == 1UL,
+        "keep: no second AmiSSL open, context or CA load");
+    expect_true(lib.ssl_new == 2UL && lib.sni == 2UL && lib.host_checks == 2UL &&
+        strcmp(lib.last_host, "release-assets.githubusercontent.com") == 0 &&
+        strcmp(lib.last_sni, "release-assets.githubusercontent.com") == 0,
+        "keep: second host gets its own SSL, SNI and host name check");
+    expect_true(host_session.connect_calls >= 4UL, "keep: second host: a handshake of its own");
+    expect_true(times.kept == 1 && times.open_ms == 0UL && times.ctx_ms == 0UL && times.ca_ms == 0UL,
+        "keep: second connection marked kept, no setup time");
+    keep_connection_done(&socket_state);
+
+    /* 3: a resumed session is refused on a kept context. */
+    keep_connection(&socket_state, &keep, NULL);
+    lib.reused = 1;
+    expect_true(oc_amiga_socket_enable_tls_verified(&socket_state, "github.com", NULL, NULL) ==
+        OC_SOCKET_TLS_HANDSHAKE_FAILED, "keep: resumed session refused");
+    lib.reused = 0;
+    keep_connection_done(&socket_state);
+
+    /* 4: the chain check still decides on a kept context. */
+    keep_connection(&socket_state, &keep, NULL);
+    lib.verify_result = 20L;
+    expect_true(oc_amiga_socket_enable_tls_verified(&socket_state, "github.com", NULL, NULL) ==
+        OC_SOCKET_TLS_CERTIFICATE_UNTRUSTED, "keep: untrusted chain refused on a kept context");
+    lib.verify_result = X509_V_OK;
+    keep_connection_done(&socket_state);
+
+    /* 5: no second TLS on one connection. */
+    keep_connection(&socket_state, &keep, NULL);
+    expect_true(oc_amiga_socket_enable_tls_verified(&socket_state, "github.com", NULL, NULL) == OC_SOCKET_OK,
+        "keep: handshake");
+    expect_true(oc_amiga_socket_enable_tls_verified(&socket_state, "github.com", NULL, NULL) ==
+        OC_SOCKET_INVALID_ARGUMENT, "keep: a second TLS on the same connection refused");
+    keep_connection_done(&socket_state);
+
+    /* 6: the end of the scope closes everything, once. */
+    oc_amiga_tls_keep_close(&keep);
+    expect_true(lib.ctx_free == 1UL && lib.amissl_closes == 1UL && lib.closes == 2UL &&
+        SocketBase == NULL && AmiSSLMasterBase == NULL && AmiSSLBase == NULL && keep.tls_context == NULL &&
+        !keep.library_open && !keep.master_open && !keep.amissl_open, "keep: scope end closes all of it");
+    oc_amiga_tls_keep_close(&keep);
+    expect_true(lib.ctx_free == 1UL && lib.amissl_closes == 1UL && lib.closes == 2UL, "keep: second close harmless");
+
+    /* 7: a CA store that fails to load leaves no context behind. */
+    memset(&lib, 0, sizeof(lib));
+    lib.ca_fails = 1;
+    oc_amiga_tls_keep_init(&keep);
+    keep_connection(&socket_state, &keep, NULL);
+    expect_true(oc_amiga_socket_enable_tls_verified(&socket_state, "github.com", NULL, NULL) ==
+        OC_SOCKET_TLS_CERTIFICATE_UNTRUSTED, "keep: CA store failure refused");
+    expect_true(keep.tls_context == NULL && lib.ctx_free == 1UL, "keep: failed context freed, not kept");
+    keep_connection_done(&socket_state);
+    oc_amiga_tls_keep_close(&keep);
+    expect_true(lib.amissl_closes == 1UL && SocketBase == NULL, "keep: failed scope closed");
+    lib.ca_fails = 0;
+
+    /* 8: without a keep (every other client) each connection is as before. */
+    memset(&lib, 0, sizeof(lib));
+    lib.verify_result = X509_V_OK;
+    handshake_fixture(&socket_state, 4UL);
+    host_session.handshake_bytes = 4UL;
+    expect_true(oc_amiga_socket_enable_tls_verified(&socket_state, "github.com", NULL, NULL) == OC_SOCKET_OK,
+        "no keep: handshake");
+    handshake_done(&socket_state);
+    handshake_fixture(&socket_state, 4UL);
+    host_session.handshake_bytes = 4UL;
+    expect_true(oc_amiga_socket_enable_tls_verified(&socket_state, "github.com", NULL, NULL) == OC_SOCKET_OK,
+        "no keep: second handshake");
+    handshake_done(&socket_state);
+    expect_true(lib.amissl_opens == 2UL && lib.amissl_closes == 2UL && lib.ctx_new == 2UL && lib.ctx_free == 2UL &&
+        lib.cache_mode_calls == 0UL && SocketBase == NULL && AmiSSLMasterBase == NULL,
+        "no keep: AmiSSL and context per connection, unchanged");
+}
+
 int main(void)
 {
     int tls;
     test_plain_cancellable_send_restores();
     test_handshake_quick_rounds();
     test_handshake_slow_cpu();
+    test_handshake_times();
     test_handshake_silent_peer();
     test_handshake_stuck_backstop();
     test_resolve_cancel();
+    test_tls_keep();
     for (tls = 0; tls <= 1; tls++) {
         test_close_default_time(tls);
         test_pong_bounded_and_restored(tls);

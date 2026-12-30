@@ -879,7 +879,7 @@ SOCKET_AMIGA_HOST_SRC := src/oc_socket_amiga.c src/oc_ws_amiga.c $(TLS_SRC) $(CO
 SOCKET_AMIGA_HOST_HEADERS := tests/amiga_host/amiga_host.h include/openclaw/oc_tls.h $(WS_AMIGA_TEST_HEADERS)
 # A short TLS wait limit (production: 15 s) so the handshake tests (#61)
 # measure it in about a second.
-SOCKET_AMIGA_HOST_DEFS := -DOC_SOCKET_TLS_WAIT_MS=1000U -DOC_SOCKET_TLS_ROUNDS_MAX=4000U
+SOCKET_AMIGA_HOST_DEFS := -DOC_SOCKET_TLS_WAIT_MS=1000U -DOC_SOCKET_TLS_ROUNDS_MAX=4000U -DOC_SOCKET_TLS_KEEP=1
 
 build/host/test_socket_amiga_host: tests/test_socket_amiga_host.c $(SOCKET_AMIGA_HOST_SRC) $(SOCKET_AMIGA_HOST_HEADERS)
 	mkdir -p build/host
@@ -990,7 +990,7 @@ build/amiga/test_install: tests/test_install.c $(INSTALL_SRC) $(INSTALL_HEADERS)
 # The online update (0.9.38): signed manifest, settings, sources and HTTP,
 # LhA table, plan. Platform-free; the worker is src/oc_update_online_amiga.c.
 UPDATE_ONLINE_SRC := src/oc_update_manifest.c src/oc_update_prefs.c src/oc_update_net.c src/oc_lha.c src/oc_update_online.c src/oc_update_keys.c $(UPDATE_SRC)
-UPDATE_ONLINE_HEADERS := include/openclaw/oc_update_manifest.h include/openclaw/oc_update_prefs.h include/openclaw/oc_update_net.h include/openclaw/oc_lha.h include/openclaw/oc_update_online.h include/openclaw/oc_update_keys.h $(UPDATE_HEADERS)
+UPDATE_ONLINE_HEADERS := include/openclaw/oc_update_manifest.h include/openclaw/oc_update_prefs.h include/openclaw/oc_update_net.h include/openclaw/oc_lha.h include/openclaw/oc_update_online.h include/openclaw/oc_update_keys.h include/openclaw/oc_socket_amiga.h $(UPDATE_HEADERS)
 
 build/host/test_update_manifest: tests/test_update_manifest.c $(UPDATE_ONLINE_SRC) $(UPDATE_ONLINE_HEADERS) $(HOST_VENDOR_OBJS)
 	mkdir -p build/host

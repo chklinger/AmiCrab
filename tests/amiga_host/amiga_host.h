@@ -88,6 +88,10 @@ void SSL_CTX_free(SSL_CTX *context);
 void SSL_CTX_set_verify(SSL_CTX *context, int mode, void *callback);
 int SSL_CTX_set_default_verify_paths(SSL_CTX *context);
 int SSL_CTX_set_min_proto_version(SSL_CTX *context, int version);
+/* #128 oc_amiga_tls_keep: a macro over SSL_CTX_ctrl in OpenSSL. */
+#define SSL_SESS_CACHE_OFF 0x0000L
+#define SSL_SESS_CACHE_CLIENT 0x0001L
+long SSL_CTX_set_session_cache_mode(SSL_CTX *context, long mode);
 SSL *SSL_new(SSL_CTX *context);
 void SSL_free(SSL *session);
 int SSL_set_fd(SSL *session, int descriptor);
@@ -103,6 +107,19 @@ long SSL_get_verify_result(const SSL *session);
 X509 *SSL_get1_peer_certificate(const SSL *session);
 void X509_free(X509 *certificate);
 const EVP_MD *EVP_sha256(void);
+/* #128 TLS timing: the CA store's size, the negotiated names. */
+typedef struct host_x509_store X509_STORE;
+typedef struct host_x509_object X509_OBJECT;
+typedef struct host_stack OPENSSL_STACK;
+typedef struct host_ssl_cipher SSL_CIPHER;
+#define STACK_OF(type) struct host_stack_of_##type
+X509_STORE *SSL_CTX_get_cert_store(const SSL_CTX *context);
+STACK_OF(X509_OBJECT) *X509_STORE_get0_objects(X509_STORE *store);
+int OPENSSL_sk_num(const OPENSSL_STACK *stack);
+int SSL_session_reused(const SSL *session);
+const char *SSL_get_version(const SSL *session);
+const SSL_CIPHER *SSL_get_current_cipher(const SSL *session);
+const char *SSL_CIPHER_get_name(const SSL_CIPHER *cipher);
 int X509_digest(const X509 *certificate, const EVP_MD *type, unsigned char *digest,
     unsigned int *length);
 

@@ -63,6 +63,84 @@ void oc_amiga_socket_init(oc_amiga_socket *socket_state)
     socket_state->amissl_open = 0;
     socket_state->tls_context = NULL;
     socket_state->tls_session = NULL;
+    socket_state->tls_times = NULL;
+    socket_state->tls_keep = NULL;
+}
+
+#ifdef OC_SOCKET_TLS_KEEP
+void oc_amiga_tls_keep_init(oc_amiga_tls_keep *keep)
+{
+    if (keep == NULL) return;
+    memset(keep, 0, sizeof(*keep));
+}
+
+void oc_amiga_tls_keep_close(oc_amiga_tls_keep *keep)
+{
+    if (keep == NULL) return;
+    if (keep->tls_context != NULL) {
+        SSL_CTX_free((SSL_CTX *)keep->tls_context);
+        keep->tls_context = NULL;
+    }
+    if (keep->amissl_open) {
+        CloseAmiSSL();
+        keep->amissl_open = 0;
+        AmiSSLBase = NULL;
+        AmiSSLExtBase = NULL;
+    }
+    if (keep->master_open) {
+        if (AmiSSLMasterBase != NULL) CloseLibrary(AmiSSLMasterBase);
+        AmiSSLMasterBase = NULL;
+        keep->master_open = 0;
+    }
+    if (keep->library_open) {
+        if (SocketBase != NULL) CloseLibrary(SocketBase);
+        SocketBase = NULL;
+        keep->library_open = 0;
+    }
+}
+#endif
+
+/* #128: end - start, modulo 2^32; a clock set back counts as 0. */
+static unsigned long tls_spent(unsigned long start, unsigned long end)
+{
+    unsigned long spent;
+    spent = (end - start) & 0xFFFFFFFFUL;
+    return spent >= 0x80000000UL ? 0UL : spent;
+}
+
+/* #128: objects in the context's CA store, -1 when there is none. */
+static long tls_store_count(SSL_CTX *context)
+{
+    X509_STORE *store;
+    STACK_OF(X509_OBJECT) *objects;
+    store = SSL_CTX_get_cert_store(context);
+    if (store == NULL) return -1L;
+    objects = X509_STORE_get0_objects(store);
+    if (objects == NULL) return -1L;
+    return (long)OPENSSL_sk_num((const OPENSSL_STACK *)objects);
+}
+
+static void tls_name(char *out, size_t capacity, const char *name)
+{
+    size_t i;
+    if (name == NULL) name = "-";
+    for (i = 0U; name[i] != '\0' && i + 1U < capacity; i++)
+        out[i] = (name[i] > ' ' && name[i] < 0x7f) ? name[i] : '?';
+    out[i] = '\0';
+}
+
+/* #128: after the handshake, when measured: what was negotiated. */
+static void tls_note_result(oc_amiga_socket *socket_state, SSL_CTX *context, SSL *session)
+{
+    oc_socket_tls_times *times;
+    const SSL_CIPHER *cipher;
+    times = socket_state->tls_times;
+    if (times == NULL) return;
+    times->store_end = tls_store_count(context);
+    times->reused = SSL_session_reused(session) ? 1 : 0;
+    tls_name(times->version, sizeof(times->version), SSL_get_version(session));
+    cipher = SSL_get_current_cipher(session);
+    tls_name(times->cipher, sizeof(times->cipher), cipher != NULL ? SSL_CIPHER_get_name(cipher) : NULL);
 }
 
 int oc_amiga_socket_take_break(void)
@@ -112,6 +190,23 @@ static oc_socket_result wait_socket(
 
 oc_socket_result oc_amiga_socket_open(oc_amiga_socket *socket_state)
 {
+#ifdef OC_SOCKET_TLS_KEEP
+    /* #128: the library belongs to the keep; only the socket is this one's. */
+    if (socket_state != NULL && socket_state->tls_keep != NULL) {
+        oc_amiga_tls_keep *keep;
+        keep = socket_state->tls_keep;
+        if (socket_state->library_open || socket_state->descriptor >= 0L ||
+            (keep->library_open ? SocketBase == NULL : SocketBase != NULL))
+            return OC_SOCKET_INVALID_ARGUMENT;
+        if (!keep->library_open) {
+            SocketBase = OpenLibrary("bsdsocket.library", 4UL);
+            if (SocketBase == NULL) return OC_SOCKET_LIBRARY_UNAVAILABLE;
+            keep->library_open = 1;
+        }
+        socket_state->descriptor = socket(AF_INET, SOCK_STREAM, 0);
+        return socket_state->descriptor < 0L ? OC_SOCKET_CREATE_FAILED : OC_SOCKET_OK;
+    }
+#endif
     if (socket_state == NULL || socket_state->library_open || socket_state->descriptor >= 0L || SocketBase != NULL)
         return OC_SOCKET_INVALID_ARGUMENT;
     SocketBase = OpenLibrary("bsdsocket.library", 4UL);
@@ -219,6 +314,86 @@ oc_socket_result oc_amiga_socket_connect(oc_amiga_socket *socket_state, const ch
     return oc_amiga_socket_connect_cancellable(socket_state, host, port, NULL, NULL);
 }
 
+#ifdef OC_SOCKET_TLS_KEEP
+/*
+ * #128: the keep's context, made once per scope like the fresh path's
+ * CA-verifying one (SSL_VERIFY_PEER, AmiSSL's CA store, TLS 1.2 at least)
+ * and without a session cache. AmiSSL is opened with the keep's SocketBase.
+ */
+static oc_socket_result tls_keep_context(
+    oc_amiga_socket *socket_state,
+    oc_socket_tls_times *times,
+    unsigned long mark,
+    SSL_CTX **out)
+{
+    oc_amiga_tls_keep *keep;
+    SSL_CTX *context;
+    int loaded;
+    keep = socket_state->tls_keep;
+    if (socket_state->tls_session != NULL || socket_state->tls_context != NULL || socket_state->amissl_open)
+        return OC_SOCKET_INVALID_ARGUMENT;
+    if (keep->tls_context != NULL) {
+        if (times != NULL) times->kept = 1;
+        *out = (SSL_CTX *)keep->tls_context;
+        return OC_SOCKET_OK;
+    }
+    if (!keep->library_open || SocketBase == NULL) return OC_SOCKET_INVALID_ARGUMENT;
+    if (!keep->amissl_open) {
+        if (!keep->master_open) {
+            if (AmiSSLMasterBase != NULL) return OC_SOCKET_INVALID_ARGUMENT;
+            AmiSSLMasterBase = OpenLibrary("amisslmaster.library", AMISSLMASTER_MIN_VERSION);
+            if (AmiSSLMasterBase == NULL) return OC_SOCKET_TLS_UNAVAILABLE;
+            keep->master_open = 1;
+        }
+        if (OpenAmiSSLTags(AMISSL_CURRENT_VERSION,
+                AmiSSL_UsesOpenSSLStructs, FALSE,
+                AmiSSL_GetAmiSSLBase, &AmiSSLBase,
+                AmiSSL_GetAmiSSLExtBase, &AmiSSLExtBase,
+                AmiSSL_SocketBase, SocketBase,
+                AmiSSL_ErrNoPtr, &oc_socket_amissl_errno,
+                TAG_DONE) != 0) {
+            CloseLibrary(AmiSSLMasterBase);
+            AmiSSLMasterBase = NULL;
+            keep->master_open = 0;
+            AmiSSLBase = NULL;
+            AmiSSLExtBase = NULL;
+            return OC_SOCKET_TLS_UNAVAILABLE;
+        }
+        keep->amissl_open = 1;
+    }
+    if (times != NULL) {
+        times->open_ms = tls_spent(mark, oc_amiga_socket_clock_ms());
+        mark = oc_amiga_socket_clock_ms();
+    }
+    context = SSL_CTX_new(TLS_client_method());
+    if (context == NULL) return OC_SOCKET_TLS_HANDSHAKE_FAILED;
+    SSL_CTX_set_verify(context, SSL_VERIFY_PEER, NULL);
+    /* Nothing of one connection's session is offered to the next. */
+    (void)SSL_CTX_set_session_cache_mode(context, SSL_SESS_CACHE_OFF);
+    if (times != NULL) {
+        times->ctx_ms = tls_spent(mark, oc_amiga_socket_clock_ms());
+        mark = oc_amiga_socket_clock_ms();
+    }
+    loaded = SSL_CTX_set_default_verify_paths(context);
+    if (times != NULL) {
+        times->ca_ms = tls_spent(mark, oc_amiga_socket_clock_ms());
+        times->store_ca = tls_store_count(context);
+    }
+    if (loaded != 1) {
+        SSL_CTX_free(context);
+        return OC_SOCKET_TLS_CERTIFICATE_UNTRUSTED;
+    }
+    if (SSL_CTX_set_min_proto_version(context, TLS1_2_VERSION) != 1) {
+        SSL_CTX_free(context);
+        return OC_SOCKET_TLS_HANDSHAKE_FAILED;
+    }
+    keep->tls_context = context;
+    keep->contexts++;
+    *out = context;
+    return OC_SOCKET_OK;
+}
+#endif
+
 /*
  * The TLS handshake on a connected socket. verify_peer 0: no CA check (the
  * caller compares the exact certificate pin afterwards); 1 (0.9.38, the
@@ -238,6 +413,25 @@ static oc_socket_result tls_handshake(
     unsigned int rounds;
     long blocking;
     int connected;
+    oc_socket_tls_times *times;
+    unsigned long mark;
+    times = socket_state->tls_times;
+    if (times != NULL) {
+        memset(times, 0, sizeof(*times));
+        times->store_ca = -1L;
+        times->store_end = -1L;
+    }
+    mark = oc_amiga_socket_clock_ms();
+#ifdef OC_SOCKET_TLS_KEEP
+    if (socket_state->tls_keep != NULL) {
+        oc_socket_result kept;
+        /* Kept only for the CA-verified path; a pinned one stays as it is. */
+        if (!verify_peer) return OC_SOCKET_INVALID_ARGUMENT;
+        kept = tls_keep_context(socket_state, times, mark, &context);
+        if (kept != OC_SOCKET_OK) return kept;
+    } else
+#endif
+    {
     AmiSSLMasterBase = OpenLibrary("amisslmaster.library", AMISSLMASTER_MIN_VERSION);
     if (AmiSSLMasterBase == NULL) return OC_SOCKET_TLS_UNAVAILABLE;
     if (OpenAmiSSLTags(AMISSL_CURRENT_VERSION,
@@ -254,13 +448,27 @@ static oc_socket_result tls_handshake(
         return OC_SOCKET_TLS_UNAVAILABLE;
     }
     socket_state->amissl_open = 1;
+    if (times != NULL) {
+        times->open_ms = tls_spent(mark, oc_amiga_socket_clock_ms());
+        mark = oc_amiga_socket_clock_ms();
+    }
     context = SSL_CTX_new(TLS_client_method());
     if (context == NULL) return OC_SOCKET_TLS_HANDSHAKE_FAILED;
     socket_state->tls_context = context;
     if (verify_peer) {
+        int loaded;
         /* AmiSSL's own CA store (AmiSSL:Certs); an empty store fails. */
         SSL_CTX_set_verify(context, SSL_VERIFY_PEER, NULL);
-        if (SSL_CTX_set_default_verify_paths(context) != 1) return OC_SOCKET_TLS_CERTIFICATE_UNTRUSTED;
+        if (times != NULL) {
+            times->ctx_ms = tls_spent(mark, oc_amiga_socket_clock_ms());
+            mark = oc_amiga_socket_clock_ms();
+        }
+        loaded = SSL_CTX_set_default_verify_paths(context);
+        if (times != NULL) {
+            times->ca_ms = tls_spent(mark, oc_amiga_socket_clock_ms());
+            times->store_ca = tls_store_count(context);
+        }
+        if (loaded != 1) return OC_SOCKET_TLS_CERTIFICATE_UNTRUSTED;
     } else {
         /* Trust comes from the exact certificate pin, not from a CA store; the
          * handshake still proves possession of the pinned certificate's key. */
@@ -268,6 +476,8 @@ static oc_socket_result tls_handshake(
     }
     if (SSL_CTX_set_min_proto_version(context, TLS1_2_VERSION) != 1)
         return OC_SOCKET_TLS_HANDSHAKE_FAILED;
+    }
+    mark = oc_amiga_socket_clock_ms();
     session = SSL_new(context);
     if (session == NULL) return OC_SOCKET_TLS_HANDSHAKE_FAILED;
     socket_state->tls_session = session;
@@ -280,6 +490,10 @@ static oc_socket_result tls_handshake(
     connected = 0;
     waited_ms = 0U;
     rounds = 0U;
+    if (times != NULL) {
+        times->setup_ms = tls_spent(mark, oc_amiga_socket_clock_ms());
+        mark = oc_amiga_socket_clock_ms();
+    }
     while (waited_ms < OC_SOCKET_TLS_WAIT_MS && rounds < OC_SOCKET_TLS_ROUNDS_MAX) {
         int result;
         int ssl_error;
@@ -291,7 +505,12 @@ static oc_socket_result tls_handshake(
             (void)set_nonblocking(socket_state, 0L);
             return OC_SOCKET_CANCELLED;
         }
+        before = oc_amiga_socket_clock_ms();
         result = SSL_connect(session);
+        if (times != NULL) {
+            times->hs_cpu_ms += tls_spent(before, oc_amiga_socket_clock_ms());
+            times->rounds++;
+        }
         if (result == 1) { connected = 1; break; }
         ssl_error = SSL_get_error(session, result);
         if (ssl_error != SSL_ERROR_WANT_READ && ssl_error != SSL_ERROR_WANT_WRITE) break;
@@ -306,9 +525,14 @@ static oc_socket_result tls_handshake(
         spent = oc_amiga_socket_clock_ms() - before;
         /* A slice that ran out waited all of it; a clock set meanwhile (a
          * step back reads as a huge difference) counts as one slice. */
+        if (times != NULL) times->hs_wait_ms += tls_spent(before, oc_amiga_socket_clock_ms());
         if (waited == OC_SOCKET_TIMEOUT || spent > (unsigned long)OC_SOCKET_TLS_SLICE_MS)
             spent = (unsigned long)OC_SOCKET_TLS_SLICE_MS;
         waited_ms += (unsigned int)spent;
+    }
+    if (times != NULL) {
+        times->hs_ms = tls_spent(mark, oc_amiga_socket_clock_ms());
+        tls_note_result(socket_state, context, session);
     }
     blocking = 0L;
     if (set_nonblocking(socket_state, blocking) != OC_SOCKET_OK) return OC_SOCKET_IO_FAILED;
@@ -316,6 +540,10 @@ static oc_socket_result tls_handshake(
         if (verify_peer && SSL_get_verify_result(session) != X509_V_OK) return OC_SOCKET_TLS_CERTIFICATE_UNTRUSTED;
         return OC_SOCKET_TLS_HANDSHAKE_FAILED;
     }
+#ifdef OC_SOCKET_TLS_KEEP
+    /* A kept context never resumes: every connection's chain is checked. */
+    if (socket_state->tls_keep != NULL && SSL_session_reused(session)) return OC_SOCKET_TLS_HANDSHAKE_FAILED;
+#endif
     if (verify_peer && SSL_get_verify_result(session) != X509_V_OK) return OC_SOCKET_TLS_CERTIFICATE_UNTRUSTED;
     return OC_SOCKET_OK;
 }
@@ -614,6 +842,14 @@ void oc_amiga_socket_close(oc_amiga_socket *socket_state)
         SSL_free((SSL *)socket_state->tls_session);
         socket_state->tls_session = NULL;
     }
+#ifdef OC_SOCKET_TLS_KEEP
+    /* #128: library, AmiSSL and context stay with the keep. */
+    if (socket_state->tls_keep != NULL) {
+        if (socket_state->descriptor >= 0L && SocketBase != NULL) CloseSocket(socket_state->descriptor);
+        socket_state->descriptor = -1L;
+        return;
+    }
+#endif
     if (socket_state->tls_context != NULL) {
         SSL_CTX_free((SSL_CTX *)socket_state->tls_context);
         socket_state->tls_context = NULL;

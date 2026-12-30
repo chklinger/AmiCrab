@@ -91,8 +91,11 @@ oc_pairing_result oc_pairing_start(oc_pairing *pairing, const oc_token_store_ops
     const char *transport, const char *binding, oc_credential *credential);
 
 /* Not active: as start with the remembered arguments. Active: PENDING
- * (credential left as it is) while nothing changed, otherwise the pending
- * token is dropped and the choice made anew. */
+ * while nothing changed, with credential (re)filled from the confirmed
+ * pending token, so a fresh zeroed credential works too (#129: each
+ * OpenClawNode handshake has its own); otherwise the pending token is
+ * dropped and the choice made anew. BUSY leaves credential wiped and the
+ * token pending for the next try. */
 oc_pairing_result oc_pairing_refresh(oc_pairing *pairing, oc_credential *credential);
 
 /* device_token NULL: the Gateway issued none, the record holds the start

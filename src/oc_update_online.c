@@ -1,7 +1,10 @@
 #include <string.h>
 
 #include "openclaw/oc_buffer.h"
+#include "openclaw/oc_socket_amiga.h"
+#include "openclaw/oc_update_net.h"
 #include "openclaw/oc_update_online.h"
+#include "openclaw/oc_update_prefs.h"
 
 const char *const oc_update_lha_places[] = {
     "C:LhA",
@@ -211,4 +214,215 @@ oc_update_note_kind oc_update_note_headline(const char *note, oc_update_startup 
     default:
         return OC_UPDATE_NOTE_NONE;
     }
+}
+
+/* --- timing and progress (#128) --------------------------------------------- */
+
+void oc_update_timing_add(unsigned long *slot, unsigned long start_ms, unsigned long end_ms)
+{
+    unsigned long spent;
+    if (slot == NULL) return;
+    spent = (end_ms - start_ms) & 0xFFFFFFFFUL;
+    if (spent >= 0x80000000UL) return;
+    if (spent > 0xFFFFFFFFUL - *slot) *slot = 0xFFFFFFFFUL;
+    else *slot += spent;
+}
+
+unsigned long oc_update_timing_rate(unsigned long bytes, unsigned long ms)
+{
+    unsigned long whole;
+    unsigned long rest;
+    unsigned long part;
+    if (ms == 0UL) return 0UL;
+    whole = bytes / ms;
+    rest = bytes % ms;
+    if (whole > 0xFFFFFFFFUL / 1000UL) return 0xFFFFFFFFUL;
+    whole *= 1000UL;
+    /* rest < ms; rest * 1000 fits while ms < 4294967 (71 minutes). */
+    if (rest > 0xFFFFFFFFUL / 1000UL) part = rest / (ms / 1000UL);
+    else part = rest * 1000UL / ms;
+    if (part > 0xFFFFFFFFUL - whole) return 0xFFFFFFFFUL;
+    return whole + part;
+}
+
+static void timing_field(oc_buffer *buffer, const char *name, unsigned long value)
+{
+    oc_buffer_append_text(buffer, name);
+    oc_buffer_append_ulong(buffer, value);
+}
+
+int oc_update_timing_format(const oc_update_timing *t, char *out, size_t capacity)
+{
+    oc_buffer buffer;
+    if (out == NULL || capacity == 0U) return 0;
+    if (t == NULL) {
+        out[0] = '\0';
+        return 0;
+    }
+    oc_buffer_init(&buffer, out, capacity);
+    timing_field(&buffer, "conn=", t->connections);
+    timing_field(&buffer, " connect=", t->connect_ms);
+    timing_field(&buffer, " tls=", t->tls_ms);
+    timing_field(&buffer, " send=", t->send_ms);
+    timing_field(&buffer, " first=", t->first_ms);
+    timing_field(&buffer, " recv=", t->receive_ms);
+    timing_field(&buffer, " write=", t->write_ms);
+    timing_field(&buffer, " sha=", t->hash_ms);
+    timing_field(&buffer, " prog=", t->progress_ms);
+    timing_field(&buffer, "/", t->progress_reports);
+    timing_field(&buffer, " reads=", t->reads);
+    timing_field(&buffer, " piece=", t->piece);
+    timing_field(&buffer, " bytes=", t->bytes);
+    timing_field(&buffer, " rate=", oc_update_timing_rate(t->bytes, t->receive_ms));
+    timing_field(&buffer, " verify=", t->verify_ms);
+    timing_field(&buffer, " extract=", t->extract_ms);
+    timing_field(&buffer, " total=", t->total_ms);
+    timing_field(&buffer, " sock=", t->socket_result < 0 ? 0UL : (unsigned long)t->socket_result);
+    if (t->kept != 0U) timing_field(&buffer, " kept=", (unsigned long)t->kept);
+    if (t->tls_kept != 0U) timing_field(&buffer, " tlskept=", (unsigned long)t->tls_kept);
+    if (t->fallbacks != 0U) timing_field(&buffer, " fallback=", (unsigned long)t->fallbacks);
+    if (t->hold != 0U) timing_field(&buffer, " hold=", (unsigned long)t->hold);
+    if (t->held != 0U) timing_field(&buffer, " held=", (unsigned long)t->held);
+    if (!oc_buffer_finish(&buffer)) {
+        out[capacity - 1U] = '\0';
+        return 0;
+    }
+    return 1;
+}
+
+int oc_update_progress_due(unsigned long bytes, unsigned long reported_bytes, unsigned long now_ticks,
+    unsigned long reported_ticks, unsigned long min_bytes, unsigned long min_ticks)
+{
+    unsigned long since;
+    if (bytes < reported_bytes || bytes - reported_bytes < min_bytes) return 0;
+    if (min_ticks == 0UL) return 1;
+    since = (now_ticks - reported_ticks) & 0xFFFFFFFFUL;
+    /* A clock set back reads as a huge difference: due. */
+    return since >= min_ticks;
+}
+
+oc_update_host_kind oc_update_host_kind_of(const char *host)
+{
+    if (host == NULL) return OC_UPDATE_HOST_OTHER;
+    if (strcmp(host, "github.com") == 0) return OC_UPDATE_HOST_GITHUB;
+    if (oc_update_github_host(host)) return OC_UPDATE_HOST_ASSETS;
+    return OC_UPDATE_HOST_OTHER;
+}
+
+int oc_update_hold_wanted(int source, int any_source, int keep_alive, int offer, int held)
+{
+    if (!keep_alive || !offer || !held) return 0;
+    return source == OC_UPDATE_SOURCE_GITHUB || (any_source && source == OC_UPDATE_SOURCE_HTTP);
+}
+
+oc_update_retry oc_update_retry_after(int was_kept, int on_keep, int fallback_used, int answered, int stopped,
+    int socket_result)
+{
+    if (answered || stopped) return OC_UPDATE_RETRY_NONE;
+    /* A kept-alive connection the server closed meanwhile (as in +2). */
+    if (was_kept) return OC_UPDATE_RETRY_FRESH;
+    if (!on_keep || fallback_used) return OC_UPDATE_RETRY_NONE;
+    switch ((oc_socket_result)socket_result) {
+    case OC_SOCKET_CREATE_FAILED:
+    case OC_SOCKET_RESOLVE_FAILED:
+    case OC_SOCKET_CONNECT_FAILED:
+    case OC_SOCKET_IO_FAILED:
+    case OC_SOCKET_CLOSED:
+    case OC_SOCKET_TLS_UNAVAILABLE:
+    case OC_SOCKET_TLS_HANDSHAKE_FAILED:
+        return OC_UPDATE_RETRY_ALL_FRESH;
+    default:
+        /* A certificate verdict, a cancel, a timeout or a bad call stands. */
+        return OC_UPDATE_RETRY_NONE;
+    }
+}
+
+static void conn_long(oc_buffer *buffer, const char *name, long value)
+{
+    oc_buffer_append_text(buffer, name);
+    if (value < 0L) {
+        oc_buffer_append_char(buffer, '-');
+        return;
+    }
+    oc_buffer_append_ulong(buffer, (unsigned long)value);
+}
+
+/* Ends the line begun at *line: 0 when it is longer than 77. */
+static int conn_line_ok(const char *line)
+{
+    return strlen(line) <= 77U;
+}
+
+int oc_update_conn_format(const oc_update_conn *c, unsigned int number, char *out, size_t capacity)
+{
+    static const char *const kinds[] = { "other", "gh", "assets" };
+    oc_buffer buffer;
+    size_t starts[3];
+    unsigned int lines;
+    unsigned int i;
+    int ok;
+    if (out == NULL || capacity == 0U) return 0;
+    out[0] = '\0';
+    if (c == NULL) return 0;
+    lines = 0U;
+    oc_buffer_init(&buffer, out, capacity);
+    starts[lines++] = 0U;
+    oc_buffer_append_char(&buffer, '#');
+    oc_buffer_append_ulong(&buffer, (unsigned long)number);
+    oc_buffer_append_char(&buffer, ' ');
+    oc_buffer_append_text(&buffer, (unsigned int)c->host < 3U ? kinds[c->host] : "other");
+    if (c->kept) {
+        /* 1.0.25+4: held = left open by the CHECK for this job. */
+        oc_buffer_append_text(&buffer, c->held ? " kept held (no connect, no TLS)" : " kept (no connect, no TLS)");
+    } else {
+        timing_field(&buffer, " tcp=", c->tcp_ms);
+        if (c->secure) {
+            if (c->tls_kept) {
+                /* AmiSSL and the context of an earlier connection; the
+                 * handshake and its chain check are this one's own. */
+                oc_buffer_append_text(&buffer, " ssl=kept");
+            } else {
+                timing_field(&buffer, " o=", c->open_ms);
+                timing_field(&buffer, " x=", c->ctx_ms);
+                timing_field(&buffer, " ca=", c->ca_ms);
+            }
+            timing_field(&buffer, " hs=", c->hs_ms);
+            timing_field(&buffer, " c=", c->hs_cpu_ms);
+            timing_field(&buffer, " w=", c->hs_wait_ms);
+        }
+    }
+    if (c->secure && !c->kept) {
+        oc_buffer_append_char(&buffer, '\n');
+        starts[lines++] = strlen(out);
+        oc_buffer_append_text(&buffer, "   ");
+        oc_buffer_append_text(&buffer, c->version);
+        oc_buffer_append_char(&buffer, ' ');
+        oc_buffer_append_text(&buffer, c->cipher);
+        conn_long(&buffer, " ca#=", c->store_ca);
+        conn_long(&buffer, "/", c->store_end);
+        timing_field(&buffer, " r=", c->rounds);
+        timing_field(&buffer, " su=", c->setup_ms);
+        if (c->reused) oc_buffer_append_text(&buffer, " res");
+        if (c->fallback) oc_buffer_append_text(&buffer, " fb");
+    }
+    oc_buffer_append_char(&buffer, '\n');
+    starts[lines++] = strlen(out);
+    timing_field(&buffer, "   h=", c->http < 0 ? 0UL : (unsigned long)c->http);
+    timing_field(&buffer, " first=", c->first_ms);
+    timing_field(&buffer, " recv=", c->recv_ms);
+    timing_field(&buffer, " b=", c->bytes);
+    ok = oc_buffer_finish(&buffer);
+    if (!ok) {
+        out[capacity - 1U] = '\0';
+        return 0;
+    }
+    /* Each line fits a PAL Shell window. */
+    for (i = 0U; i < lines; i++) {
+        char *end;
+        end = strchr(out + starts[i], '\n');
+        if (end != NULL) *end = '\0';
+        if (!conn_line_ok(out + starts[i])) ok = 0;
+        if (end != NULL) *end = '\n';
+    }
+    return ok;
 }

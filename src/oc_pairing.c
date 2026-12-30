@@ -147,6 +147,8 @@ typedef struct finish_step {
     oc_pairing_result result;
     /* refresh only checks. */
     int install;
+    /* refresh: filled with the pending token once it is confirmed (#129). */
+    oc_credential *credential;
 } finish_step;
 
 /* The token chosen is still the one pending for this connection, and the
@@ -173,6 +175,17 @@ static int finish_locked(void *user, const char *token, oc_token_match match)
         return OC_TOKEN_STEP_KEEP;
     }
     if (!step->install) {
+        /* #129: the caller's credential may be a fresh, zeroed one (each
+         * OpenClawNode handshake has its own): it gets the confirmed
+         * token, under the lock, exactly as start gave it. */
+        if (oc_credential_set(step->credential, pairing->gateway_id, pairing->token,
+                OC_CREDSTORE_TOKEN_BOOTSTRAP) != OC_CREDSTORE_OK ||
+            oc_credential_set_transport(step->credential, pairing->transport) !=
+                OC_CREDSTORE_OK) {
+            oc_credential_wipe(step->credential);
+            step->result = OC_PAIRING_TOKEN_INVALID;
+            return OC_TOKEN_STEP_KEEP;
+        }
         step->result = OC_PAIRING_PENDING;
         return OC_TOKEN_STEP_KEEP;
     }
@@ -215,14 +228,21 @@ oc_pairing_result oc_pairing_refresh(oc_pairing *pairing, oc_credential *credent
     step.device_token = NULL;
     step.result = OC_PAIRING_BUSY;
     step.install = 0;
+    step.credential = credential;
     held = oc_token_store_hold(&pairing->ops, pairing->token_path, pairing->binding,
         pairing->allow_legacy, 0, finish_locked, &step);
     if (held != OC_TOKEN_STORE_OK) {
         /* Unknown whether it is still pending: not sent now, and the
          * pending token stays for the next try. */
+        oc_credential_wipe(credential);
         return OC_PAIRING_BUSY;
     }
     if (step.result == OC_PAIRING_PENDING) return OC_PAIRING_PENDING;
+    if (step.result == OC_PAIRING_TOKEN_INVALID) {
+        /* Cannot happen for a token start accepted; never sent. */
+        oc_pairing_wipe(pairing);
+        return OC_PAIRING_TOKEN_INVALID;
+    }
     return choose(pairing, credential);
 }
 
@@ -237,6 +257,7 @@ oc_pairing_result oc_pairing_finish(oc_pairing *pairing, const char *device_toke
     step.device_token = device_token;
     step.result = OC_PAIRING_BUSY;
     step.install = 1;
+    step.credential = NULL;
     held = oc_token_store_hold(&pairing->ops, pairing->token_path, pairing->binding,
         pairing->allow_legacy, 1, finish_locked, &step);
     if (step.result == OC_PAIRING_INSTALLED && held != OC_TOKEN_STORE_OK)

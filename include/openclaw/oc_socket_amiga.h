@@ -26,15 +26,67 @@ typedef enum oc_socket_result {
 
 typedef int (*oc_socket_cancel_fn)(void *context);
 
+/*
+ * Where a TLS setup's time went (#128), filled only when the caller points
+ * oc_amiga_socket.tls_times at one (the online update; every other client
+ * leaves it NULL and nothing is measured). Numbers and the negotiated
+ * protocol and cipher names only: no host, no certificate, no key.
+ * Milliseconds at the AmigaDOS clock's 1/50 s resolution.
+ */
+typedef struct oc_socket_tls_times {
+    unsigned long open_ms;     /* amisslmaster.library and OpenAmiSSLTags */
+    unsigned long ctx_ms;      /* SSL_CTX_new and its settings */
+    unsigned long ca_ms;       /* SSL_CTX_set_default_verify_paths (CA store) */
+    unsigned long setup_ms;    /* SSL_new, SNI, host name, non-blocking */
+    unsigned long hs_ms;       /* the handshake loop, all of it */
+    unsigned long hs_cpu_ms;   /* of that: inside SSL_connect */
+    unsigned long hs_wait_ms;  /* of that: waiting for the peer */
+    unsigned long rounds;      /* SSL_connect calls */
+    long store_ca;             /* objects in the CA store after loading it, -1 unknown */
+    long store_end;            /* after the handshake (lookups load more) */
+    int reused;                /* the session was resumed */
+    int kept;                  /* #128: AmiSSL and SSL_CTX of an earlier connection (oc_amiga_tls_keep) */
+    char version[12];
+    char cipher[44];
+} oc_socket_tls_times;
+
+/*
+ * #128 (only in the online update's copy, built with OC_SOCKET_TLS_KEEP):
+ * bsdsocket.library, AmiSSL and one CA-verifying SSL_CTX kept for the
+ * connections of one scope the caller owns, on its own stack, in its own
+ * task (the update worker's one fetch and its redirects). Never global,
+ * never across tasks, jobs or fetches. Only for
+ * oc_amiga_socket_enable_tls_verified: every connection still has its own
+ * socket, its own SSL, SNI, host name check and a full handshake with the
+ * chain checked against the CA store; the context caches no session
+ * (SSL_SESS_CACHE_OFF) and a resumed session is refused. Every other
+ * client leaves oc_amiga_socket.tls_keep NULL: nothing is kept.
+ * Close every socket of the scope before oc_amiga_tls_keep_close.
+ */
+typedef struct oc_amiga_tls_keep {
+    int library_open;   /* bsdsocket.library, held for the scope */
+    int master_open;    /* amisslmaster.library */
+    int amissl_open;    /* OpenAmiSSLTags with that SocketBase */
+    void *tls_context;  /* SSL_CTX: SSL_VERIFY_PEER, CA store, TLS 1.2 minimum */
+    unsigned long contexts;  /* contexts made (proof: 1 for a whole scope) */
+} oc_amiga_tls_keep;
+
 typedef struct oc_amiga_socket {
     long descriptor;
     int library_open;
     int amissl_open;
     void *tls_context;
     void *tls_session;
+    oc_socket_tls_times *tls_times;  /* #128, NULL: not measured */
+    oc_amiga_tls_keep *tls_keep;     /* #128, NULL: nothing kept (every client but the update) */
 } oc_amiga_socket;
 
 void oc_amiga_socket_init(oc_amiga_socket *socket_state);
+#ifdef OC_SOCKET_TLS_KEEP
+void oc_amiga_tls_keep_init(oc_amiga_tls_keep *keep);
+/* Frees the context, closes AmiSSL, amisslmaster and bsdsocket.library. */
+void oc_amiga_tls_keep_close(oc_amiga_tls_keep *keep);
+#endif
 /*
  * Clears a break signal (SIGBREAKF_CTRL_C, bsdsocket.library's default
  * SBTC_BREAKMASK) pending on the calling task; returns 1 when one was set.

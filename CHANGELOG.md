@@ -13,6 +13,25 @@ their changes belong. Development continues with 1.0.16.
 
 ## 1.0 - Development cycle after 0.9.25
 
+### 1.0.26 - Node pairing and GitHub updates
+
+- **Gateway token entry (#35).** Typing a second character could clear
+  the masked field. The field now retains the token as you type.
+- **First-time node pairing (#129).** An empty token could prevent the
+  node from sending its first approval request. The node now uses the
+  verified pending token. Replaced or forgotten tokens are not reused.
+  Existing chat and node pairings are preserved.
+- **GitHub updates (#128).** The updater can reuse verified connections
+  for same-host redirects and between the update check and the download.
+  It reconnects if needed and closes held connections when the user
+  declines. Manifest signatures and archive verification remain mandatory.
+- **Release acceptance (#129).** Before every release a clean new
+  installation without identity, settings or credentials is tested:
+  chat and node are each paired for the first time, both connections
+  and their reconnection after a restart are shown. The update of an
+  installation with existing pairings is tested as well; neither test
+  replaces the other or the host tests.
+
 ### 1.0.25 - Updated guides and readmes
 
 - **Both guides describe the current AmiCrab (#126).** The English and

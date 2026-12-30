@@ -537,6 +537,12 @@ static void test_busy(void)
     lock_state.busy = 1;
     expect(oc_pairing_refresh(&pairing, &credential) == OC_PAIRING_BUSY && pairing.active,
         "busy: refresh waits, token kept for later");
+    expect(all_zero(&credential, sizeof(credential)), "busy: nothing left to send (#129)");
+    lock_state.busy = 0;
+    expect(oc_pairing_refresh(&pairing, &credential) == OC_PAIRING_PENDING &&
+               strcmp(credential.token, TOKEN_T) == 0,
+        "busy: lock free again, the same token handed out (#129)");
+    lock_state.busy = 1;
     expect(oc_pairing_finish(&pairing, DEVICE_D) == OC_PAIRING_BUSY, "busy: finish refused");
     lock_state.busy = 0;
     expect(!file_exists(credential_path) && has_pending(TOKEN_T, 0), "busy: nothing changed");
@@ -554,6 +560,95 @@ static void test_busy(void)
 
 /* The installer's unbound token: only without any record, and a bound
  * token typed meanwhile takes over. */
+/* #129: what OpenClawNode does. install_bootstrap_token starts the pairing
+ * and wipes the credential it got; every handshake then begins with a
+ * zeroed credential of its own and asks oc_pairing_refresh. A pending
+ * token that is still the same must be handed out again (the first
+ * pairing of a fresh installation failed with an empty token), a replaced
+ * one never, and a stored record is used as before. */
+static int node_handshake(oc_pairing *pairing, oc_credential *credential)
+{
+    memset(credential, 0, sizeof(*credential));
+    return (int)oc_pairing_refresh(pairing, credential);
+}
+
+static int is_bootstrap(const oc_credential *credential, const char *token)
+{
+    return strcmp(credential->token, token) == 0 &&
+        credential->token_kind == OC_CREDSTORE_TOKEN_BOOTSTRAP &&
+        strcmp(credential->gateway_id, GATEWAY) == 0 &&
+        strcmp(credential->transport, "ws") == 0;
+}
+
+static void test_node_first_pairing(void)
+{
+    oc_pairing pairing;
+    oc_credential credential;
+    int round;
+    reset();
+    expect(settings_put(TOKEN_T), "node: token typed (fresh installation)");
+    expect(start(&pairing, &credential) == OC_PAIRING_PENDING, "node: start pending");
+    oc_credential_wipe(&credential);
+    for (round = 0; round < 3; round++) {
+        expect(node_handshake(&pairing, &credential) == OC_PAIRING_PENDING &&
+                   is_bootstrap(&credential, TOKEN_T),
+            "node: unchanged pending token handed to a zeroed session credential");
+        expect(pairing.active && strcmp(pairing.token, TOKEN_T) == 0,
+            "node: token stays pending between handshakes");
+        oc_credential_wipe(&credential);
+    }
+    expect(!file_exists(credential_path), "node: nothing written before the login");
+    expect(has_pending(TOKEN_T, 0), "node: token file untouched by refresh");
+
+    /* Replaced while waiting: the new token, never the old one, also on
+     * every later handshake. */
+    expect(settings_put(TOKEN_T2), "node: T2 typed meanwhile");
+    expect(node_handshake(&pairing, &credential) == OC_PAIRING_PENDING &&
+               is_bootstrap(&credential, TOKEN_T2),
+        "node: replaced token switches to T2");
+    oc_credential_wipe(&credential);
+    expect(node_handshake(&pairing, &credential) == OC_PAIRING_PENDING &&
+               is_bootstrap(&credential, TOKEN_T2) && strstr(credential.token, TOKEN_T) == NULL,
+        "node: unchanged T2 handed out again, T never");
+    oc_credential_wipe(&credential);
+
+    /* Approved: record installed; later sessions use it as before. */
+    expect(oc_pairing_finish(&pairing, DEVICE_D) == OC_PAIRING_INSTALLED, "node: installed");
+    expect(record_is(DEVICE_D, OC_CREDSTORE_TOKEN_DEVICE, "ws"), "node: device record");
+    expect(!has_pending(TOKEN_T2, 1), "node: T2 spent");
+    expect(node_handshake(&pairing, &credential) == OC_PAIRING_RECORD &&
+               strcmp(credential.token, DEVICE_D) == 0 &&
+               credential.token_kind == OC_CREDSTORE_TOKEN_DEVICE,
+        "node: next session uses the record");
+    oc_credential_wipe(&credential);
+
+    /* Existing pairing: the record wins, a typed token is not used and the
+     * record stays byte for byte. */
+    reset();
+    expect(save_record(OTHER_RECORD, OC_CREDSTORE_TOKEN_DEVICE, "ws"), "node: existing record");
+    expect(settings_put(TOKEN_T), "node: token next to the record");
+    expect(start(&pairing, &credential) == OC_PAIRING_RECORD && !pairing.active,
+        "node: existing pairing chosen");
+    oc_credential_wipe(&credential);
+    expect(node_handshake(&pairing, &credential) == OC_PAIRING_RECORD &&
+               strcmp(credential.token, OTHER_RECORD) == 0,
+        "node: existing pairing used per session");
+    expect(record_is(OTHER_RECORD, OC_CREDSTORE_TOKEN_DEVICE, "ws"), "node: record unchanged");
+    oc_credential_wipe(&credential);
+
+    /* The installer's unbound token, no record at all. */
+    reset();
+    expect(write_legacy(TOKEN_T), "node: installer token");
+    expect(start(&pairing, &credential) == OC_PAIRING_PENDING && pairing.allow_legacy,
+        "node: unbound pending");
+    oc_credential_wipe(&credential);
+    expect(node_handshake(&pairing, &credential) == OC_PAIRING_PENDING &&
+               is_bootstrap(&credential, TOKEN_T),
+        "node: unbound token handed to the session");
+    oc_credential_wipe(&credential);
+    oc_pairing_wipe(&pairing);
+}
+
 static void test_unbound(void)
 {
     oc_pairing pairing;
@@ -695,6 +790,7 @@ int main(void)
     test_consume_failed();
     test_busy();
     test_unbound();
+    test_node_first_pairing();
     test_concurrent();
     reset();
     rmdir(dir);

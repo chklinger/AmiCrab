@@ -299,6 +299,94 @@ static void test_sync(void)
     CHECK(oc_secret_field_sync(NULL, 4U, "x") == 0);
 }
 
+/*
+ * The token field's edit hook, key by key as Intuition runs it (#129): the
+ * hook first takes over text that reached the gadget without it, by
+ * syncing the hidden token with the gadget's text before this edit
+ * (StringInfo->Buffer), then applies the planned edit (WorkBuffer).
+ * SGWork->PrevBuffer is no such text: it is the undo copy, the text when
+ * the gadget became active, and stays so for the whole activation. Synced
+ * against it, every second key read as a cleared field and wiped the
+ * token (1.0.20 to 1.0.26: a typed token never reached the Gateway).
+ */
+typedef struct gadget {
+    char hidden[CAP];
+    char buffer[CAP];   /* StringInfo->Buffer: what the gadget shows */
+    char undo[CAP];     /* SGWork->PrevBuffer: the text at activation */
+    size_t cursor;
+} gadget;
+
+static void gadget_activate(gadget *g)
+{
+    strcpy(g->undo, g->buffer);
+    g->cursor = strlen(g->buffer);
+}
+
+/* One key; before is the text the hook syncs with. Returns 1 when the
+ * gadget took the edit (SGA_USE), as the hook in openclaw_prefs.c does. */
+static int gadget_key(gadget *g, const char *before, const char *typed, size_t deleted,
+    oc_secret_field_op op)
+{
+    char work[CAP];
+    size_t from;
+    int synced;
+    synced = oc_secret_field_sync(g->hidden, sizeof(g->hidden), before);
+    if (synced == 2) {
+        g->buffer[0] = '\0';
+        g->cursor = 0U;
+        return 0;
+    }
+    from = op == OC_SECRET_FIELD_DELETE ? g->cursor - deleted : g->cursor;
+    memcpy(work, g->buffer, from);
+    strcpy(work + from, typed);
+    strcat(work, g->buffer + from + deleted);
+    if (!oc_secret_field_edit(g->hidden, sizeof(g->hidden), work, strlen(work),
+            from + strlen(typed), op)) {
+        if (synced == 1) oc_secret_field_mask(g->buffer, sizeof(g->buffer), g->hidden);
+        g->cursor = strlen(g->buffer);
+        return 0;
+    }
+    strcpy(g->buffer, work);
+    g->cursor = from + strlen(typed);
+    return 1;
+}
+
+static void test_hook_sequence(void)
+{
+    static const char token[] = "0123456789abcdef0123456789abcdef";
+    gadget g;
+    size_t i;
+    char one[2];
+    /* Typed into the empty field of a first start: all 32 characters. */
+    memset(&g, 0, sizeof(g));
+    gadget_activate(&g);
+    one[1] = '\0';
+    for (i = 0U; token[i] != '\0'; i++) {
+        one[0] = token[i];
+        CHECK(gadget_key(&g, g.buffer, one, 0U, OC_SECRET_FIELD_INSERT));
+    }
+    CHECK(strcmp(g.hidden, token) == 0);
+    CHECK(strlen(g.buffer) == 32U && oc_secret_field_masked(g.buffer, g.hidden));
+    CHECK(strpbrk(g.buffer, "0123456789abcdef") == NULL);
+    /* Backspace in the same activation removes only the last character. */
+    CHECK(gadget_key(&g, g.buffer, "", 1U, OC_SECRET_FIELD_DELETE));
+    CHECK(strlen(g.hidden) == 31U && strncmp(g.hidden, token, 31U) == 0);
+    CHECK(oc_secret_field_masked(g.buffer, g.hidden));
+    /* Activated again (the mask is shown) and typed on. */
+    gadget_activate(&g);
+    one[0] = 'f';
+    CHECK(gadget_key(&g, g.buffer, one, 0U, OC_SECRET_FIELD_INSERT));
+    CHECK(strcmp(g.hidden, token) == 0);
+    /* The 1.0.26 defect: synced with the undo copy, the second key wipes. */
+    memset(&g, 0, sizeof(g));
+    gadget_activate(&g);
+    one[0] = 'a';
+    CHECK(gadget_key(&g, g.undo, one, 0U, OC_SECRET_FIELD_INSERT));
+    one[0] = 'b';
+    CHECK(!gadget_key(&g, g.undo, one, 0U, OC_SECRET_FIELD_INSERT));
+    CHECK(g.hidden[0] == '\0' && g.buffer[0] == '\0');
+}
+
 int main(void)
 {
     test_mask();
@@ -308,6 +396,7 @@ int main(void)
     test_wipe();
     test_capacity();
     test_sync();
+    test_hook_sequence();
     if (failures != 0U) {
         printf("oc_secret_field: %u of %u checks failed\n", failures, checks);
         return 1;

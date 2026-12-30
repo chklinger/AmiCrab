@@ -24,14 +24,47 @@
  *            the staged files' digests, <name>.new, the swap
  *            (oc_update_apply_ex, AmiCrabUpdate.pending). The staging
  *            drawer is removed in every case.
+ *   FETCH    (#128, internal QA only, never started by AmiCrab) the
+ *            download of INSTALL with the same code: a private drawer in
+ *            the given drawer, the archive, its size, SHA-256 and table;
+ *            then the drawer is removed. No LhA, no version judgement, no
+ *            file of an installation, no setting.
  * Cancel works until the swap starts (between blocks of the download and
  * between steps).
+ *
+ * Hold (#128 1.0.25+4, GitHub source): a CHECK that found a verified offer
+ * does not end its worker. The worker reports HELD (the result is then
+ * ready, oc_update_amiga_take) and waits in its own task, with Wait()
+ * only, keeping the connections whose verified peers answered it and the
+ * kept AmiSSL state, until the window decides:
+ *   Update     oc_update_amiga_continue_install: the same task runs INSTALL
+ *              on them (a request reuses a connection only for exactly its
+ *              verified origin; GitHub's redirects and the archive URL as
+ *              always; a connection the server closed meanwhile: a fresh
+ *              one, nothing written twice). Nothing of the archive is asked
+ *              for before that.
+ *   otherwise  oc_update_amiga_release (Later, Ignore, the window closed,
+ *              another check), oc_update_amiga_close (AmiCrab ends), or a
+ *              break signal in the worker: the worker closes everything in
+ *              its task and ends. The window never waits for that except
+ *              in oc_update_amiga_close, as for any running job.
+ * Sockets, bsdsocket.library and AmiSSL stay in the worker task: never
+ * given to the window or another task.
+ *
+ * Every job leaves where its time went in work.timing (#128); CHECK and
+ * INSTALL started by AmiCrab also leave that line, numbers only, in
+ * ENV:OpenClaw/AmiCrabUpdate-check.times or -install.times (RAM, the last
+ * job of each kind).
  */
 
 typedef enum oc_update_amiga_job {
     OC_UPDATE_AMIGA_CHECK = 1,
-    OC_UPDATE_AMIGA_INSTALL = 2
+    OC_UPDATE_AMIGA_INSTALL = 2,
+    OC_UPDATE_AMIGA_FETCH = 3
 } oc_update_amiga_job;
+
+#define OC_UPDATE_TIMES_CHECK "ENV:OpenClaw/AmiCrabUpdate-check.times"
+#define OC_UPDATE_TIMES_INSTALL "ENV:OpenClaw/AmiCrabUpdate-install.times"
 
 /* Progress stages (oc_worker_event.stage); the detail is bytes so far. */
 typedef enum oc_update_amiga_step {
@@ -41,7 +74,10 @@ typedef enum oc_update_amiga_step {
     OC_UPDATE_STEP_DOWNLOAD = 3,
     OC_UPDATE_STEP_VERIFY = 4,
     OC_UPDATE_STEP_EXTRACT = 5,
-    OC_UPDATE_STEP_INSTALL = 6
+    OC_UPDATE_STEP_INSTALL = 6,
+    /* 1.0.25+4: the CHECK's result is ready and its worker holds the
+     * connections for the user's answer (detail: connections held). */
+    OC_UPDATE_STEP_HELD = 7
 } oc_update_amiga_step;
 
 typedef enum oc_update_amiga_error {
@@ -83,11 +119,44 @@ typedef struct oc_update_amiga_work {
     /* Proof: where the step went (stage name, bytes). */
     char stage_name[OC_UPDATE_STAGE_NAME_MAX];
     unsigned long archive_bytes;
+    /* #128: 1 = the 1.0.25 transfer (4 KiB pieces, a report every 8 KiB)
+     * for the QA comparison; 0 = OC_UPDATE_PIECE and OC_UPDATE_REPORT_*. */
+    int legacy_transfer;
+    /* #128: write the timing line to OC_UPDATE_TIMES_* at the end. */
+    int note_times;
+    /* #128 (GITHUB source): keep-alive for a redirect to the same host;
+     * 1.0.25+3: on for AmiCrab, QA may switch it off. */
+    int keep_alive;
+    /* #128 1.0.25+3 (GITHUB source): bsdsocket, AmiSSL and the verifying
+     * SSL_CTX kept across the connections of one fetch (oc_amiga_tls_keep);
+     * on for AmiCrab, QA may switch it off. */
+    int tls_keep;
+    /* #128 1.0.25+4 hold: allowed (AmiCrab: on; QA: qa_hold), also for a
+     * verdict other than OFFER and for the URL source (QA only). */
+    int hold_allowed;
+    int hold_any_verdict;
+    int hold_any_source;
+    /* Written under Forbid only: the window's command to the holding
+     * worker (0, OC_UPDATE_AMIGA_INSTALL or _FETCH) and the worker's
+     * decision to let go (then no command is accepted any more). */
+    volatile int hold_command;
+    volatile int hold_leaving;
+    oc_update_timing timing;
 } oc_update_amiga_work;
 
 typedef struct oc_update_amiga {
     int open;
     int running;
+    int qa;              /* #128 internal QA: no timing note, ever */
+    int qa_keep_alive;   /* #128 internal QA: the next jobs use keep-alive */
+    int qa_tls_keep;     /* #128 internal QA: the next jobs keep AmiSSL per fetch */
+    int qa_hold;         /* #128 1.0.25+4 internal QA: the next CHECK holds (any verdict) */
+    int qa_any_source;   /* #128 1.0.25+4 internal QA: keep-alive and hold also for the URL source */
+    /* 1.0.25+4: the CHECK's result was taken while its worker holds; a
+     * release was asked for; the running job continued a hold. */
+    int holding;
+    int releasing;
+    int continued;
     struct MsgPort *port;
     oc_amiga_worker worker;
     oc_update_amiga_work work;
@@ -104,9 +173,44 @@ int oc_update_amiga_start_check(oc_update_amiga *update, const oc_update_prefs *
 /* offer: the one the CHECK verified (the user said Update to it). */
 int oc_update_amiga_start_install(oc_update_amiga *update, const oc_update_prefs *prefs,
     const oc_update_version *running, const char *install_dir, const oc_update_offer *offer);
+/* FETCH (internal QA, #128): dest is a drawer for the private download
+ * drawer; legacy 1 = the 1.0.25 transfer. Never writes a setting, a
+ * timing note or anything outside that private drawer. */
+int oc_update_amiga_start_fetch(oc_update_amiga *update, const oc_update_prefs *prefs,
+    const oc_update_version *running, const char *dest, const oc_update_offer *offer, int legacy);
+/* Internal QA (#128): from now on no job leaves a timing note; same 1:
+ * the worker at the caller's priority instead of one below it. AmiCrab
+ * never calls this. */
+void oc_update_amiga_qa(oc_update_amiga *update, int same);
+/* Internal QA (#128, after oc_update_amiga_qa): the next jobs carry a
+ * GitHub redirect to the same host on the verified connection (keep) and
+ * keep AmiSSL and its verifying context for the connections of one fetch
+ * (tls_keep). Both 0 after oc_update_amiga_qa: the 1.0.25 transport.
+ * Without oc_update_amiga_qa (AmiCrab) both are on. */
+void oc_update_amiga_qa_keep_alive(oc_update_amiga *update, int keep);
+void oc_update_amiga_qa_tls_keep(oc_update_amiga *update, int keep);
 void oc_update_amiga_cancel(oc_update_amiga *update);
+/* #128 1.0.25+4: the worker of the taken CHECK result still holds its
+ * connections for the user's answer. */
+int oc_update_amiga_holding(const oc_update_amiga *update);
+/* Update on the held connections: 1 when the holding worker took the job
+ * (then running as after start_install); 0 when nothing is held (or the
+ * worker is just letting go, or the source changed): use start_install
+ * once oc_update_amiga_idle. */
+int oc_update_amiga_continue_install(oc_update_amiga *update, const oc_update_prefs *prefs,
+    const oc_update_version *running, const char *install_dir, const oc_update_offer *offer);
+/* The same for FETCH (internal QA). */
+int oc_update_amiga_continue_fetch(oc_update_amiga *update, const oc_update_prefs *prefs,
+    const oc_update_version *running, const char *dest, const oc_update_offer *offer, int legacy);
+/* Lets the holding worker go (never waits); idle once it has ended. */
+void oc_update_amiga_release(oc_update_amiga *update);
+/* Internal QA (after oc_update_amiga_qa): the next CHECKs hold whatever
+ * their verdict (hold), keep-alive and hold also for the URL source
+ * (any_source). AmiCrab never calls this. */
+void oc_update_amiga_qa_hold(oc_update_amiga *update, int hold, int any_source);
 
-/* Dispatches worker messages; 1 when the running job has just finished. */
+/* Dispatches worker messages; 1 when the running job has just finished
+ * (or, 1.0.25+4, a CHECK's result is ready and its worker holds). */
 int oc_update_amiga_handle(oc_update_amiga *update);
 /* The finished job's work (until the next start), NULL while one runs. */
 oc_update_amiga_work *oc_update_amiga_take(oc_update_amiga *update);

@@ -306,6 +306,32 @@ On AmigaOS 3.x with the staged or released Workbench package:
 On real hardware also check pairing, chat, session list, settings and
 reconnect after a Gateway or network interruption.
 
+### Mandatory before every release: new installation and update
+
+Both tests are required; neither replaces the other, and host or unit
+tests replace neither (#129: a first pairing of the node failed although
+every update with an existing pairing worked).
+
+1. **Clean new installation.** Install into a drawer that holds no
+   earlier installation, with no `OpenClaw.identity`, no credentials
+   (`credentials.occr`, `*.credentials`), no `gateway-token`/`*.bind`
+   and no node or chat prefs, and with no entry for this device on the
+   Gateway. Type the Gateway details and token in Settings.
+   - **Chat:** the first login waits for approval; after the owner
+     approved it, the chat connects and a message goes out.
+   - **Node:** `Start-OpenClawNode`; the node appears for approval with
+     the token typed (not an empty one), is approved and shows as
+     connected on the Gateway.
+   - **Reconnection:** restart the Amiga (or AmiCrab and the node);
+     both connect again with the stored pairing, without a new approval.
+2. **Update with existing pairings.** Install the package over an
+   installation of the previous release that has a paired chat and node:
+   identity, credentials, prefs and the Gateway entries stay; chat and
+   node connect without a new pairing, also after a restart.
+
+Record for each test the package, the machine or emulator, and the
+result of chat, node and reconnection separately.
+
 ## Rules
 
 - A change that will be installed on hardware gets a new version number;
